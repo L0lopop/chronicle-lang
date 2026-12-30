@@ -1,0 +1,12 @@
+{
+  "files.associations": {
+    "*.chron": "chronicle"
+  },
+  "code-runner.runInTerminal": true,
+  "code-runner.saveFileBeforeRun": true,
+  "code-runner.clearPreviousOutput": true,
+  "code-runner.fileDirectoryAsCwd": true,
+  "code-runner.executorMapByFileExtension": {
+    ".chron": "chronicle"
+  }
+}
