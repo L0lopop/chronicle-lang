@@ -29,6 +29,8 @@ pub enum Value {
     Map(Rc<Vec<(String, Value)>>),
     Builder(Rc<RefCell<Vec<Value>>>),
     Func(Rc<FuncDef>),
+    /// A function compiled to bytecode by the additive `--fast` VM.
+    VmFunc(Rc<crate::vm::VmFunction>),
     Native(&'static str, BuiltinFn),
     Moment(Rc<HashMap<String, Vec<Value>>>),
 }
@@ -157,7 +159,7 @@ pub fn type_name(value: &Value) -> &'static str {
         Value::List(_) => "list",
         Value::Map(_) => "map",
         Value::Builder(_) => "builder",
-        Value::Func(_) | Value::Native(_, _) => "function",
+        Value::Func(_) | Value::VmFunc(_) | Value::Native(_, _) => "function",
         Value::Moment(_) => "moment",
     }
 }
@@ -204,6 +206,7 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
             // Functions / moments compare by identity.
             match (a, b) {
                 (Value::Func(x), Value::Func(y)) => Rc::ptr_eq(x, y),
+                (Value::VmFunc(x), Value::VmFunc(y)) => Rc::ptr_eq(x, y),
                 (Value::Moment(x), Value::Moment(y)) => Rc::ptr_eq(x, y),
                 _ => false,
             }
@@ -291,6 +294,7 @@ fn format_inner(value: &Value, inside: bool) -> String {
             format!("{{{}}}", parts.join(", "))
         }
         Value::Func(f) => format!("<func {}>", f.name.as_deref().unwrap_or("anonymous")),
+        Value::VmFunc(f) => format!("<func {}>", f.name().unwrap_or("anonymous")),
         Value::Native(name, _) => format!("<builtin {}>", name),
         Value::Moment(_) => "<moment>".to_string(),
     }

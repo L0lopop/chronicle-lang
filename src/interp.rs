@@ -4,6 +4,7 @@
 //! (return / break / continue) is represented by the [`Flow`] enum rather
 //! than exceptions.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::ast::{AssignOp, BinOp, Expr, Program, Stmt, StmtKind, UnOp};
@@ -11,9 +12,24 @@ use crate::errors::{ChronError, ChronResult};
 use crate::value::{
     as_whole, is_truthy, type_name, values_equal, Env, FuncDef, Value,
 };
+use crate::vm::VmGlobals;
 
 const MAX_STEPS: u64 = 5_000_000;
 const MAX_DEPTH: usize = 2_000;
+
+/// Re-exported operator helper for the bytecode VM (keeps semantics identical).
+pub(crate) fn vm_apply(op: BinOp, left: Value, right: Value) -> ChronResult<Value> {
+    apply_operator(op, left, right)
+}
+
+/// Re-exported copy-on-write helper for the bytecode VM.
+pub(crate) fn vm_copy(
+    container: Value,
+    key: Value,
+    value: Value,
+) -> ChronResult<Value> {
+    copy_with(container, key, value)
+}
 
 /// How execution of a statement list ended.
 pub enum Flow {
@@ -27,6 +43,14 @@ pub struct Interpreter {
     pub global: Rc<Env>,
     steps: u64,
     depth: usize,
+    /// When running the additive `--fast` VM, the indexed global bank.
+    /// `None` in the default tree-walking mode (freeze/restore use `global`).
+    pub vm_globals: Option<Rc<RefCell<VmGlobals>>>,
+    /// Recyclable runtime scope banks for the VM (loop/block/function scopes
+    /// that no closure captured). Shared across VM activations.
+    pub vm_scope_pool: Rc<RefCell<Vec<Rc<crate::vm::Scope>>>>,
+    /// Recyclable value stacks for VM activations.
+    pub vm_stack_pool: Rc<RefCell<Vec<Vec<Value>>>>,
 }
 
 impl Interpreter {
@@ -44,6 +68,9 @@ impl Interpreter {
             global,
             steps: 0,
             depth: 0,
+            vm_globals: None,
+            vm_scope_pool: Rc::new(RefCell::new(Vec::new())),
+            vm_stack_pool: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -56,6 +83,11 @@ impl Interpreter {
             Flow::Break => Err(ChronError::new("'break' outside of a loop")),
             Flow::Continue => Err(ChronError::new("'continue' outside of a loop")),
         }
+    }
+
+    /// Run the same program with the additive bytecode backend (`--fast`).
+    pub fn run_vm(&mut self, program: &Program) -> ChronResult<()> {
+        crate::vm::run_program(self, program)
     }
 
     // ------------------------------------------------------------------
@@ -507,7 +539,18 @@ impl Interpreter {
         self.call_value(callee_value, arg_values)
     }
 
+    /// Vec-argument entry point used by the tree-walker and builtins.
     pub fn call_value(&mut self, callee: Value, args: Vec<Value>) -> ChronResult<Value> {
+        self.call_value_ref(callee, &args)
+    }
+
+    /// Slice-argument call path. The bytecode VM passes a direct slice of its
+    /// operand stack so call-heavy code avoids building a per-call args `Vec`.
+    pub fn call_value_ref(
+        &mut self,
+        callee: Value,
+        args: &[Value],
+    ) -> ChronResult<Value> {
         match callee {
             Value::Func(func) => {
                 if args.len() != func.params.len() {
@@ -526,8 +569,8 @@ impl Interpreter {
                     ));
                 }
                 let call_env = Env::new(Some(func.closure.clone()));
-                for (param, arg) in func.params.iter().zip(args) {
-                    call_env.define(param, arg);
+                for (param, arg) in func.params.iter().zip(args.iter()) {
+                    call_env.define(param, arg.clone());
                 }
                 let result = self.exec_stmts(&func.body, &call_env);
                 self.depth -= 1;
@@ -540,7 +583,27 @@ impl Interpreter {
                     )),
                 }
             }
-            Value::Native(_, f) => f(self, &args),
+            Value::VmFunc(vm_func) => {
+                if args.len() != vm_func.params().len() {
+                    return Err(ChronError::new(format!(
+                        "{}() expects {} argument(s), got {}",
+                        vm_func.name().unwrap_or("function"),
+                        vm_func.params().len(),
+                        args.len()
+                    )));
+                }
+                self.depth += 1;
+                if self.depth > MAX_DEPTH {
+                    self.depth -= 1;
+                    return Err(ChronError::new(
+                        "Maximum recursion depth exceeded (infinite recursion?)",
+                    ));
+                }
+                let result = crate::vm::call_vm_function(self, vm_func.clone(), args);
+                self.depth -= 1;
+                result
+            }
+            Value::Native(_, f) => f(self, args),
             other => Err(ChronError::new(format!(
                 "Cannot call {} as a function",
                 type_name(&other)

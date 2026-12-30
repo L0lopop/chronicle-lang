@@ -12,6 +12,7 @@ mod interp;
 mod lexer;
 mod parser;
 mod value;
+mod vm;
 
 use std::process::ExitCode;
 
@@ -93,6 +94,10 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Vec<String>) -> i32 {
+    // `--fast` is a host flag accepted before or after the script path.
+    let fast = cli.iter().any(|a| a == "--fast");
+    let cli: Vec<String> = cli.into_iter().filter(|a| a != "--fast").collect();
+
     if cli.is_empty() || matches!(cli[0].as_str(), "-h" | "--help" | "help") {
         print!("{}", HELP);
         return 0;
@@ -107,7 +112,7 @@ fn run(cli: Vec<String>) -> i32 {
             eprintln!("chronicle: {} requires source code", cli[0]);
             return 2;
         }
-        return execute(&cli[1], "<eval>", cli[2..].to_vec());
+        return execute(&cli[1], "<eval>", cli[2..].to_vec(), fast);
     }
 
     let path = cli[0].clone();
@@ -118,10 +123,10 @@ fn run(cli: Vec<String>) -> i32 {
             return 1;
         }
     };
-    execute(&source, &path, cli[1..].to_vec())
+    execute(&source, &path, cli[1..].to_vec(), fast)
 }
 
-fn execute(source: &str, _filename: &str, arguments: Vec<String>) -> i32 {
+fn execute(source: &str, _filename: &str, arguments: Vec<String>, fast: bool) -> i32 {
     let tokens = match Lexer::new(source).tokenize() {
         Ok(t) => t,
         Err(e) => return fail(e),
@@ -131,7 +136,12 @@ fn execute(source: &str, _filename: &str, arguments: Vec<String>) -> i32 {
         Err(e) => return fail(e),
     };
     let mut interpreter = Interpreter::new(arguments);
-    match interpreter.run(&program) {
+    let result = if fast {
+        interpreter.run_vm(&program)
+    } else {
+        interpreter.run(&program)
+    };
+    match result {
         Ok(()) => 0,
         Err(e) => fail(e),
     }

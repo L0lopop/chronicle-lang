@@ -593,7 +593,7 @@ fn b_max(_: &mut Interpreter, args: &[Value]) -> ChronResult<Value> {
 
 fn callable<'a>(name: &str, value: &'a Value) -> ChronResult<&'a Value> {
     match value {
-        Value::Func(_) | Value::Native(_, _) => Ok(value),
+        Value::Func(_) | Value::VmFunc(_) | Value::Native(_, _) => Ok(value),
         _ => Err(ChronError::new(format!(
             "{}() expects a function, got {}",
             name,
@@ -653,6 +653,12 @@ fn b_reduce(interp: &mut Interpreter, args: &[Value]) -> ChronResult<Value> {
 
 fn b_freeze(interp: &mut Interpreter, args: &[Value]) -> ChronResult<Value> {
     exact("freeze", args, 0)?;
+    // In fast mode the indexed global bank is the live global timeline;
+    // serialize it into the same Moment HashMap shape as the Env path.
+    if let Some(globals) = &interp.vm_globals {
+        let snapshot = globals.borrow().snapshot();
+        return Ok(Value::Moment(Rc::new(snapshot)));
+    }
     let snapshot = Env::snapshot(&interp.global);
     Ok(Value::Moment(Rc::new(snapshot)))
 }
@@ -661,6 +667,11 @@ fn b_restore(interp: &mut Interpreter, args: &[Value]) -> ChronResult<Value> {
     exact("restore", args, 1)?;
     match &args[0] {
         Value::Moment(snapshot) => {
+            if let Some(globals) = &interp.vm_globals {
+                globals.borrow_mut().restore(snapshot);
+            }
+            // Keep the Env in sync as well (it remains the freeze/restore
+            // source of truth in default mode and the global registry).
             Env::restore(&interp.global, (**snapshot).clone());
             Ok(Value::Null)
         }
