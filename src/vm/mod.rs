@@ -13,9 +13,12 @@
 //! * captured variables are reached through [`Upvalue`]s that keep the
 //!   defining scope bank alive.
 
+pub mod analysis;
+pub mod cell;
 pub mod compiler;
 pub mod expr;
 pub mod helpers;
+pub mod loops;
 pub mod machine;
 pub mod op;
 
@@ -28,11 +31,12 @@ use crate::errors::ChronResult;
 use crate::interp::Interpreter;
 use crate::value::{Env, Value};
 
-use op::Proto;
+use cell::Cell;
+use op::{Kind, Proto};
 
-/// A runtime lexical scope: indexed chronicled slots plus its parent chain.
+/// A runtime lexical scope: indexed cells plus its parent chain.
 pub struct Scope {
-    pub bank: RefCell<Vec<Vec<Value>>>,
+    pub bank: RefCell<Vec<Cell>>,
     /// Mutable so a scope can be recycled by the scope pool across loop
     /// iterations and function calls.
     pub parent: RefCell<Option<Rc<Scope>>>,
@@ -46,12 +50,12 @@ impl Scope {
         })
     }
 
-    /// Reset a pooled scope for reuse: clear every chronicle while keeping
-    /// the allocated Vec capacities, and attach a new parent.
+    /// Reset a pooled scope for reuse: clear every cell (retaining chronicle
+    /// Vec capacities where possible) and attach a new parent.
     pub fn reuse(&self, parent: Rc<Scope>) {
         let mut bank = self.bank.borrow_mut();
-        for chron in bank.iter_mut() {
-            chron.clear();
+        for cell in bank.iter_mut() {
+            cell.reset_for_reuse();
         }
         *self.parent.borrow_mut() = Some(parent);
     }
@@ -62,11 +66,14 @@ impl Scope {
     }
 }
 
-/// A captured variable: the owning scope bank and the slot inside it.
+/// A captured variable: the owning scope bank and slot. The cell kind travels
+/// in each `Loc::Up`; this metadata is retained for frame/debug use.
 #[derive(Clone)]
 pub struct Upvalue {
     pub scope: Rc<Scope>,
     pub slot: u16,
+    #[allow(dead_code)]
+    pub kind: Kind,
 }
 
 /// A compiled user function (bytecode + definition scope + captures).
@@ -85,11 +92,11 @@ impl VmFunction {
     }
 }
 
-/// Indexed global storage. Slot `i` is the chronicle of global `order[i]`.
+/// Indexed global storage. Slot `i` is the [`Cell`] of global `order[i]`.
 pub struct VmGlobals {
     pub names: HashMap<String, u16>,
     pub order: Vec<String>,
-    pub slots: Vec<Vec<Value>>,
+    pub slots: Vec<Cell>,
 }
 
 impl VmGlobals {
@@ -98,7 +105,7 @@ impl VmGlobals {
         for (i, n) in names.iter().enumerate() {
             map.insert(n.clone(), i as u16);
         }
-        let slots = vec![Vec::new(); names.len()];
+        let slots = vec![Cell::Empty; names.len()];
         VmGlobals {
             names: map,
             order: names,
@@ -113,31 +120,39 @@ impl VmGlobals {
         let id = self.order.len() as u16;
         self.names.insert(name.to_string(), id);
         self.order.push(name.to_string());
-        self.slots.push(Vec::new());
+        self.slots.push(Cell::Empty);
         id
     }
 
-    /// Produce the same HashMap snapshot shape as `Env::snapshot`.
+    /// Produce the same HashMap snapshot shape as `Env::snapshot`. Chronicle
+    /// cells serialize their full log; plain cells serialize their current
+    /// value as a one-element log (history is unobservable for them).
     pub fn snapshot(&self) -> HashMap<String, Vec<Value>> {
         let mut out = HashMap::new();
         for (id, name) in self.order.iter().enumerate() {
-            if let Some(chron) = self.slots.get(id) {
-                if !chron.is_empty() {
-                    out.insert(name.clone(), chron.clone());
+            if let Some(cell) = self.slots.get(id) {
+                let entry = match cell {
+                    Cell::Chron(c) if !c.is_empty() => Some(c.clone()),
+                    Cell::Val(v) => Some(vec![v.clone()]),
+                    _ => None,
+                };
+                if let Some(chron) = entry {
+                    out.insert(name.clone(), chron);
                 }
             }
         }
         out
     }
 
-    /// Replace every global chronicle from a `freeze()` moment.
+    /// Replace every global cell from a `freeze()` moment. Restored data is
+    /// stored as a chronicle (full fidelity); subsequent plain writes replace.
     pub fn restore(&mut self, snapshot: &HashMap<String, Vec<Value>>) {
-        for chron in self.slots.iter_mut() {
-            chron.clear();
+        for cell in self.slots.iter_mut() {
+            *cell = Cell::Empty;
         }
         for (name, chron) in snapshot {
             let id = self.ensure(name) as usize;
-            self.slots[id] = chron.clone();
+            self.slots[id] = Cell::Chron(chron.clone());
         }
     }
 }
@@ -159,7 +174,14 @@ pub(crate) fn run_program(
     let env_snapshot = Env::snapshot(&interp.global);
     for (name, chron) in &env_snapshot {
         let id = globals.ensure(name) as usize;
-        globals.slots[id] = chron.clone();
+        // Temporal globals keep their full log; everyone else gets a plain
+        // cell holding just the current revision.
+        if compiled.temporal.contains(name) {
+            globals.slots[id] = Cell::Chron(chron.clone());
+        } else {
+            let current = chron.last().cloned().unwrap_or(Value::Null);
+            globals.slots[id] = Cell::Val(current);
+        }
     }
     let globals = Rc::new(RefCell::new(globals));
     interp.vm_globals = Some(globals);
@@ -188,12 +210,18 @@ pub(crate) fn call_vm_function(
         let mut bank = root.bank.borrow_mut();
         for (i, arg) in args.iter().enumerate() {
             if bank.len() <= i {
-                bank.resize_with(i + 1, Vec::new);
+                bank.resize_with(i + 1, || Cell::Empty);
             }
-            // Parameters are defined (single-entry chronicle), not appended.
-            // Clear first so a pooled chronicle keeps its allocation.
-            bank[i].clear();
-            bank[i].push(arg.clone());
+            // Parameters use define semantics (a single-entry chronicle).
+            // Initializing as Chron is safe for plain params too: reads take
+            // the latest value and the first plain write converts the cell.
+            match &mut bank[i] {
+                Cell::Chron(v) => {
+                    v.clear();
+                    v.push(arg.clone());
+                }
+                other => *other = Cell::Chron(vec![arg.clone()]),
+            }
         }
     }
     let proto = func.proto.clone();

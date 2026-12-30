@@ -13,6 +13,7 @@ use crate::errors::{ChronError, ChronResult};
 use crate::interp::{vm_apply, vm_copy, Interpreter};
 use crate::value::{is_truthy, type_name, Value};
 
+use super::cell::Cell;
 use super::helpers::{index_get, iter_items, len_value, numeric_binop, offset_index, rewind_amount};
 
 use super::op::{Loc, Op, Proto};
@@ -126,6 +127,23 @@ pub(crate) fn execute(
                 let v = pop(stack)?;
                 loc_set(*loc, &current, upvalues, &globals, v, false)?;
             }
+            Op::Store(loc) => {
+                // Fused Dup+Set+keep: write the value, leave it on the stack.
+                let v = pop(stack)?;
+                loc_set(*loc, &current, upvalues, &globals, v.clone(), false)?;
+                stack.push(v);
+            }
+            Op::Rmw { loc, op } => {
+                // Stack: [old_current, rhs].
+                let rhs = pop(stack)?;
+                let old = pop(stack)?;
+                let result = match numeric_binop(*op, &old, &rhs) {
+                    Some(r) => r?,
+                    None => vm_apply(*op, old, rhs)?,
+                };
+                loc_set(*loc, &current, upvalues, &globals, result.clone(), false)?;
+                stack.push(result);
+            }
             Op::Define(loc) => {
                 let v = pop(stack)?;
                 loc_set(*loc, &current, upvalues, &globals, v, true)?;
@@ -139,6 +157,7 @@ pub(crate) fn execute(
                     caps_up.push(Upvalue {
                         scope: target,
                         slot: cap.slot,
+                        kind: cap.kind,
                     });
                 }
                 let func = VmFunction {
@@ -160,7 +179,11 @@ pub(crate) fn execute(
                 let args_start = callee_idx + 1;
                 // The slice borrows only this activation's operand stack;
                 // re-entrant VM calls use separate pooled stacks.
-                let result = interp.call_value_ref(callee, &stack[args_start..])?;
+                let result = match callee {
+                    // VM-to-VM fast path (same depth guard, less matching).
+                    Value::VmFunc(f) => interp.call_vm_direct(f, &stack[args_start..])?,
+                    other => interp.call_value_ref(other, &stack[args_start..])?,
+                };
                 stack.truncate(callee_idx);
                 stack.push(result);
             }
@@ -337,6 +360,29 @@ pub(crate) fn execute(
                 temps[*i as usize] = v;
             }
 
+            // -------- fused numeric range loop --------
+            Op::ForNumCond {
+                val,
+                stop,
+                step,
+                end,
+            } => {
+                let v = temp_num(&temps[*val as usize])?;
+                let s = temp_num(&temps[*stop as usize])?;
+                let st = temp_num(&temps[*step as usize])?;
+                // Mirrors the range builtin: positive step ascends to stop,
+                // negative step descends to stop.
+                let keep = if st > 0.0 { v < s } else { v > s };
+                if !keep {
+                    ip = *end;
+                }
+            }
+            Op::ForNumStep { val, step } => {
+                let v = temp_num(&temps[*val as usize])?;
+                let st = temp_num(&temps[*step as usize])?;
+                temps[*val as usize] = Value::Num(v + st);
+            }
+
             Op::Error(msg) => return Err(ChronError::new(msg.to_string())),
         }
     }
@@ -367,6 +413,16 @@ fn undefined_local(loc: Loc) -> ChronError {
     ChronError::new(format!("Undefined variable (vm location {:?})", loc))
 }
 
+/// Extract an f64 from a numeric loop temp.
+fn temp_num(v: &Value) -> ChronResult<f64> {
+    match v {
+        Value::Num(n) => Ok(*n),
+        _ => Err(ChronError::new(
+            "numeric range loop values must be numbers",
+        )),
+    }
+}
+
 fn loc_get(
     loc: Loc,
     current: &Rc<Scope>,
@@ -374,42 +430,34 @@ fn loc_get(
     globals: &Rc<RefCell<VmGlobals>>,
 ) -> ChronResult<Value> {
     match loc {
-        Loc::Global(id) => {
+        Loc::Global(id, _) => {
             let g = globals.borrow();
-            let chron = g
+            let cell = g
                 .slots
                 .get(id as usize)
                 .ok_or_else(|| ChronError::new("Undefined global slot"))?;
-            match chron.last() {
-                Some(v) => Ok(v.clone()),
+            match cell.current() {
+                Some(v) => Ok(v),
                 None => {
                     let name = g.order.get(id as usize).cloned().unwrap_or_default();
                     Err(ChronError::new(format!("Undefined variable '{}'", name)))
                 }
             }
         }
-        Loc::Local(depth, slot) => {
+        Loc::Local(depth, slot, _) => {
             let s = scope_rc(current, depth);
             let bank = s.bank.borrow();
-            let chron = bank
-                .get(slot as usize)
-                .ok_or_else(|| undefined_local(loc))?;
-            chron
-                .last()
-                .cloned()
+            bank.get(slot as usize)
+                .and_then(Cell::current)
                 .ok_or_else(|| undefined_local(loc))
         }
-        Loc::Up(idx) => {
+        Loc::Up(idx, _) => {
             let up = ups
                 .get(idx as usize)
                 .ok_or_else(|| ChronError::new("VM upvalue index out of range"))?;
             let bank = up.scope.bank.borrow();
-            let chron = bank
-                .get(up.slot as usize)
-                .ok_or_else(|| undefined_local(loc))?;
-            chron
-                .last()
-                .cloned()
+            bank.get(up.slot as usize)
+                .and_then(Cell::current)
                 .ok_or_else(|| undefined_local(loc))
         }
     }
@@ -422,44 +470,34 @@ fn loc_chronicle(
     globals: &Rc<RefCell<VmGlobals>>,
 ) -> ChronResult<Vec<Value>> {
     match loc {
-        Loc::Global(id) => {
+        Loc::Global(id, _) => {
             let g = globals.borrow();
-            let chron = g
+            let cell = g
                 .slots
                 .get(id as usize)
                 .ok_or_else(|| ChronError::new("Undefined global slot"))?;
-            if chron.is_empty() {
+            cell.chronicle().map_err(|e| {
                 let name = g.order.get(id as usize).cloned().unwrap_or_default();
-                return Err(ChronError::new(format!(
-                    "Undefined variable '{}'",
-                    name
-                )));
-            }
-            Ok(chron.clone())
+                ChronError::new(format!("{} (variable '{}')", e.message, name))
+            })
         }
-        Loc::Local(depth, slot) => {
+        Loc::Local(depth, slot, _) => {
             let s = scope_rc(current, depth);
             let bank = s.bank.borrow();
-            let chron = bank
-                .get(slot as usize)
-                .ok_or_else(|| undefined_local(loc))?;
-            if chron.is_empty() {
-                return Err(undefined_local(loc));
-            }
-            Ok(chron.clone())
+            bank.get(slot as usize)
+                .ok_or_else(|| undefined_local(loc))?
+                .chronicle()
+                .map_err(|_| undefined_local(loc))
         }
-        Loc::Up(idx) => {
+        Loc::Up(idx, _) => {
             let up = ups
                 .get(idx as usize)
                 .ok_or_else(|| ChronError::new("VM upvalue index out of range"))?;
             let bank = up.scope.bank.borrow();
-            let chron = bank
-                .get(up.slot as usize)
-                .ok_or_else(|| undefined_local(loc))?;
-            if chron.is_empty() {
-                return Err(undefined_local(loc));
-            }
-            Ok(chron.clone())
+            bank.get(up.slot as usize)
+                .ok_or_else(|| undefined_local(loc))?
+                .chronicle()
+                .map_err(|_| undefined_local(loc))
         }
     }
 }
@@ -472,47 +510,48 @@ fn loc_set(
     value: Value,
     define: bool,
 ) -> ChronResult<()> {
+    let kind = loc.kind();
     match loc {
-        Loc::Global(id) => {
+        Loc::Global(id, _) => {
             let mut g = globals.borrow_mut();
             let slot = id as usize;
             if g.slots.len() <= slot {
-                g.slots.resize_with(slot + 1, Vec::new);
+                g.slots.resize_with(slot + 1, || Cell::Empty);
             }
             if define {
-                g.slots[slot] = vec![value];
+                g.slots[slot].define(value, kind);
             } else {
-                g.slots[slot].push(value);
+                g.slots[slot].assign(value, kind);
             }
             Ok(())
         }
-        Loc::Local(depth, slot) => {
+        Loc::Local(depth, slot, _) => {
             let s = scope_rc(current, depth);
             let mut bank = s.bank.borrow_mut();
             let i = slot as usize;
             if bank.len() <= i {
-                bank.resize_with(i + 1, Vec::new);
+                bank.resize_with(i + 1, || Cell::Empty);
             }
             if define {
-                bank[i] = vec![value];
+                bank[i].define(value, kind);
             } else {
-                bank[i].push(value);
+                bank[i].assign(value, kind);
             }
             Ok(())
         }
-        Loc::Up(idx) => {
+        Loc::Up(idx, _) => {
             let up = ups
                 .get(idx as usize)
                 .ok_or_else(|| ChronError::new("VM upvalue index out of range"))?;
             let mut bank = up.scope.bank.borrow_mut();
             let i = up.slot as usize;
             if bank.len() <= i {
-                bank.resize_with(i + 1, Vec::new);
+                bank.resize_with(i + 1, || Cell::Empty);
             }
             if define {
-                bank[i] = vec![value];
+                bank[i].define(value, kind);
             } else {
-                bank[i].push(value);
+                bank[i].assign(value, kind);
             }
             Ok(())
         }
@@ -529,45 +568,31 @@ fn loc_rewind(
 ) -> ChronResult<()> {
     let amount = amount as usize;
     match loc {
-        Loc::Global(id) => {
+        Loc::Global(id, _) => {
             let mut g = globals.borrow_mut();
-            let chron = g
+            let cell = g
                 .slots
                 .get_mut(id as usize)
                 .ok_or_else(|| ChronError::new(format!("Undefined variable '{}'", name)))?;
-            rewind_vec(chron, amount, name)
+            cell.rewind(amount, name)
         }
-        Loc::Local(depth, slot) => {
+        Loc::Local(depth, slot, _) => {
             let s = scope_rc(current, depth);
             let mut bank = s.bank.borrow_mut();
-            let chron = bank
+            let cell = bank
                 .get_mut(slot as usize)
                 .ok_or_else(|| ChronError::new(format!("Undefined variable '{}'", name)))?;
-            rewind_vec(chron, amount, name)
+            cell.rewind(amount, name)
         }
-        Loc::Up(idx) => {
+        Loc::Up(idx, _) => {
             let up = ups
                 .get(idx as usize)
                 .ok_or_else(|| ChronError::new("VM upvalue index out of range"))?;
             let mut bank = up.scope.bank.borrow_mut();
-            let chron = bank
+            let cell = bank
                 .get_mut(up.slot as usize)
                 .ok_or_else(|| ChronError::new(format!("Undefined variable '{}'", name)))?;
-            rewind_vec(chron, amount, name)
+            cell.rewind(amount, name)
         }
     }
-}
-
-fn rewind_vec(chron: &mut Vec<Value>, amount: usize, name: &str) -> ChronResult<()> {
-    let length = chron.len();
-    if amount > length {
-        return Err(ChronError::new(format!(
-            "Cannot rewind '{}' by {}: only {} recorded value(s)",
-            name, amount, length
-        )));
-    }
-    chron.truncate(length - amount);
-    // An empty chronicle means the binding is gone; the empty slot is reused
-    // by a later assignment as a fresh timeline.
-    Ok(())
 }

@@ -21,7 +21,8 @@ use std::rc::Rc;
 
 use crate::ast::{AssignOp, Expr, Program, Stmt, StmtKind};
 
-use super::op::{Loc, Op, Proto, UpDesc};
+use super::analysis::{collect_assigned_names, collect_temporal_names};
+use super::op::{Kind, Loc, Op, Proto, UpDesc};
 
 /// Compile-time scope record.
 pub(crate) struct ScopeInfo {
@@ -39,11 +40,11 @@ pub(crate) struct ScopeInfo {
 /// A loop's jump-patching state.
 pub(crate) struct LoopCtx {
     /// Scope id of the loop body (the scope pushed once per iteration).
-    body_scope: usize,
-    breaks: Vec<usize>,
-    continues: Vec<usize>,
+    pub(crate) body_scope: usize,
+    pub(crate) breaks: Vec<usize>,
+    pub(crate) continues: Vec<usize>,
     /// For `while`, the condition label; `None` for `for` (patched later).
-    cont_label: Option<usize>,
+    pub(crate) cont_label: Option<usize>,
 }
 
 pub(crate) struct Compiler {
@@ -60,21 +61,32 @@ pub(crate) struct Compiler {
     pub proto: Proto,
     pub loops: Vec<LoopCtx>,
     /// Captured variables of the function currently being built:
-    /// `(target scope id, target slot)`.
-    pub up_targets: Vec<(usize, u16)>,
+    /// `(target scope id, target slot, kind)`.
+    pub up_targets: Vec<(usize, u16, Kind)>,
+    /// Names whose history is observed anywhere in the program. Any binding
+    /// with one of these names keeps a full chronicle; all others are plain.
+    pub temporal: HashSet<String>,
+    /// True when the `range` name is the pristine builtin (never assigned).
+    pub range_safe: bool,
 }
 
 /// Result of compiling a whole program.
 pub(crate) struct Compiled {
     pub main: Proto,
     pub global_names: Vec<String>,
+    pub temporal: HashSet<String>,
 }
 
 pub(crate) fn compile_program(
     program: &Program,
     initial_globals: Vec<String>,
 ) -> Compiled {
-    let mut c = Compiler::new(initial_globals);
+    let temporal = collect_temporal_names(program);
+    let assigned = collect_assigned_names(program);
+    let mut c = Compiler::new(initial_globals, temporal.clone());
+    // The counted-range specialization is only valid when `range` is the
+    // pristine builtin (installed global, never assigned anywhere).
+    c.range_safe = !assigned.contains("range") && c.globals.contains_key("range");
     // Pre-declare every name assigned directly at top level so function bodies
     // compiled before a later top-level assignment still resolve it globally.
     for stmt in &program.statements {
@@ -95,6 +107,7 @@ pub(crate) fn compile_program(
     Compiled {
         main: c.proto,
         global_names: c.global_names,
+        temporal,
     }
 }
 
@@ -133,7 +146,7 @@ fn scope_has_direct_decl(stmts: &[Stmt], extra_var: Option<&str>) -> bool {
 }
 
 impl Compiler {
-    fn new(initial_globals: Vec<String>) -> Self {
+    fn new(initial_globals: Vec<String>, temporal: HashSet<String>) -> Self {
         let mut globals = HashMap::new();
         let mut global_names = Vec::new();
         let mut global_decl = HashSet::new();
@@ -158,9 +171,21 @@ impl Compiler {
             globals,
             global_names,
             global_decl,
+            temporal,
             proto: Proto::new(None, Vec::new()),
             loops: Vec::new(),
             up_targets: Vec::new(),
+            range_safe: true,
+        }
+    }
+
+    /// Cell kind for a binding name: chronicle only when its history is
+    /// observed somewhere in the program.
+    pub(crate) fn kind_of(&self, name: &str) -> Kind {
+        if self.temporal.contains(name) {
+            Kind::Chron
+        } else {
+            Kind::Val
         }
     }
 
@@ -216,7 +241,7 @@ impl Compiler {
 
     /// Number of runtime scope links from the runtime scope active at
     /// `from_scope` up to `target` (which must itself be a runtime scope).
-    fn runtime_depth(&self, from_scope: usize, target: usize) -> u16 {
+    pub(crate) fn runtime_depth(&self, from_scope: usize, target: usize) -> u16 {
         // Find the nearest runtime scope at or above `from_scope`.
         let mut rt = from_scope;
         while !self.scopes[rt].runtime {
@@ -270,7 +295,7 @@ impl Compiler {
 
     /// Enter a nested lexical scope, emitting `PushScope` only when it is a
     /// real runtime bank.
-    fn open_scope(&mut self, runtime: bool) -> usize {
+    pub(crate) fn open_scope(&mut self, runtime: bool) -> usize {
         if runtime {
             self.emit(Op::PushScope);
         }
@@ -278,7 +303,7 @@ impl Compiler {
     }
 
     /// Compile-time close of a scope opened with [`Self::open_scope`].
-    fn close_scope(&mut self, scope: usize) {
+    pub(crate) fn close_scope(&mut self, scope: usize) {
         let parent = self.scopes[scope].parent.unwrap_or(0);
         self.leave_to(parent);
         if self.scopes[scope].runtime {
@@ -309,6 +334,7 @@ impl Compiler {
     /// Resolve a name for a READ. Unknown names become globals (the runtime
     /// raises the undefined-variable error if the global bank lacks them).
     pub(crate) fn resolve_read(&mut self, name: &str) -> Loc {
+        let kind = self.kind_of(name);
         let (root, root_depth) = self.func_boundary();
         let mut cur = self.current;
         let mut depth = 0u16;
@@ -316,22 +342,23 @@ impl Compiler {
             if let Some(slot) = self.scopes[cur].names.get(name).copied() {
                 if cur == root || depth <= root_depth {
                     let rt_depth = self.runtime_depth(self.current, cur);
-                    return Loc::Local(rt_depth, slot);
+                    return Loc::Local(rt_depth, slot, kind);
                 }
                 // Found beyond the current function root: captured upvalue.
-                return Loc::Up(self.register_up(cur, slot));
+                return Loc::Up(self.register_up(cur, slot, kind), kind);
             }
             cur = self.scopes[cur].parent.unwrap();
             depth += 1;
         }
         let _ = root;
-        Loc::Global(self.intern_global(name))
+        Loc::Global(self.intern_global(name), kind)
     }
 
     /// Resolve a name for an ASSIGNMENT. Mirrors `Env::assign`: mutate an
     /// existing binding anywhere on the chain (including globals); otherwise
     /// create the chronicle in the innermost scope.
     pub(crate) fn resolve_assign(&mut self, name: &str) -> Loc {
+        let kind = self.kind_of(name);
         let (root, root_depth) = self.func_boundary();
         let mut cur = self.current;
         let mut depth = 0u16;
@@ -339,40 +366,40 @@ impl Compiler {
             if let Some(slot) = self.scopes[cur].names.get(name).copied() {
                 if cur == root || depth <= root_depth {
                     let rt_depth = self.runtime_depth(self.current, cur);
-                    return Loc::Local(rt_depth, slot);
+                    return Loc::Local(rt_depth, slot, kind);
                 }
-                return Loc::Up(self.register_up(cur, slot));
+                return Loc::Up(self.register_up(cur, slot, kind), kind);
             }
             cur = self.scopes[cur].parent.unwrap();
             depth += 1;
         }
         if self.global_decl.contains(name) {
-            return Loc::Global(self.intern_global(name));
+            return Loc::Global(self.intern_global(name), kind);
         }
         // Brand new binding in the current (innermost) scope.
         let slot = self.declare(name);
         if self.current == 0 {
             // A top-level assignment always creates a real global.
             self.global_decl.insert(name.to_string());
-            Loc::Global(slot)
+            Loc::Global(slot, kind)
         } else {
             // The declaring scope must be runtime (the declaration scan marks
             // it); depth from the current scope to it is zero here.
-            Loc::Local(0, slot)
+            Loc::Local(0, slot, kind)
         }
     }
 
-    fn register_up(&mut self, scope_id: usize, slot: u16) -> u16 {
+    fn register_up(&mut self, scope_id: usize, slot: u16, kind: Kind) -> u16 {
         if let Some((idx, _)) = self
             .up_targets
             .iter()
             .enumerate()
-            .find(|(_, (s, sl))| *s == scope_id && *sl == slot)
+            .find(|(_, (s, sl, _))| *s == scope_id && *sl == slot)
         {
             return idx as u16;
         }
         let idx = self.up_targets.len() as u16;
-        self.up_targets.push((scope_id, slot));
+        self.up_targets.push((scope_id, slot, kind));
         idx
     }
 
@@ -412,9 +439,10 @@ impl Compiler {
 
         let caps = targets
             .into_iter()
-            .map(|(sid, slot)| UpDesc {
+            .map(|(sid, slot, kind)| UpDesc {
                 depth: self.runtime_depth(def_scope, sid),
                 slot,
+                kind,
             })
             .collect();
         (proto, caps)
@@ -533,6 +561,9 @@ impl Compiler {
                 iterable,
                 body,
             } => {
+              if super::loops::try_counted_range(self, variable, iterable, body) {
+                  // Fused counted range loop emitted.
+              } else {
                 // Materialize the iterable once.
                 super::expr::compile_expr(self, iterable);
                 self.emit(Op::IterList);
@@ -553,10 +584,11 @@ impl Compiler {
                 // variable and all names declared directly in the body.
                 let body_scope = self.open_scope(true);
                 let var_slot = self.declare(variable);
+                let var_kind = self.kind_of(variable);
                 self.emit(Op::TempGet(t_iter));
                 self.emit(Op::TempGet(t_idx));
                 self.emit(Op::IndexGet);
-                self.emit(Op::Set(Loc::Local(0, var_slot)));
+                self.emit(Op::Set(Loc::Local(0, var_slot, var_kind)));
 
                 self.loops.push(LoopCtx {
                     body_scope,
@@ -583,6 +615,7 @@ impl Compiler {
                 for j in ctx.continues {
                     self.patch(j, cont);
                 }
+              }
             }
 
             StmtKind::Return(value) => {

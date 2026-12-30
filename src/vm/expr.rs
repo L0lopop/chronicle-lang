@@ -154,17 +154,41 @@ fn compile_assignment(
     op: AssignOp,
     value: &Expr,
 ) {
-    if op == AssignOp::Eq {
-        compile_expr(c, value);
-    } else {
-        // Compound: read current target value, evaluate RHS, combine.
+    // Fused read-modify-write for `x <op>= rhs` on a plain variable. The
+    // initial Get is emitted before the RHS so evaluation order matches the
+    // tree-walker (target is read before the RHS is evaluated).
+    if op != AssignOp::Eq {
+        if let Expr::Var(name) = target {
+            let loc = c.resolve_assign(name);
+            c.emit(Op::Get(loc));
+            compile_expr(c, value);
+            c.emit(Op::Rmw {
+                loc,
+                op: compound_binop(op),
+            });
+            return;
+        }
+        // Compound assignment through an index: general COW path.
         compile_expr(c, target);
         compile_expr(c, value);
         c.emit(Op::Bin(compound_binop(op)));
+    } else {
+        compile_expr(c, value);
     }
-    // Keep the expression result while the store consumes a copy.
-    c.emit(Op::Dup);
-    compile_store(c, target);
+
+    // Store the result while leaving the assigned value on the stack.
+    match target {
+        Expr::Var(name) => {
+            // Fused Dup+Set+keep in one opcode.
+            let loc = c.resolve_assign(name);
+            c.emit(Op::Store(loc));
+        }
+        _ => {
+            // Index chains consume the value, so duplicate for the result.
+            c.emit(Op::Dup);
+            compile_store(c, target);
+        }
+    }
 }
 
 /// Emit the store path for an assignment target. Assumes the value to store is

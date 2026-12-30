@@ -90,6 +90,33 @@ impl Interpreter {
         crate::vm::run_program(self, program)
     }
 
+    /// Direct VM-to-VM call fast path: skips the generic callee match used by
+    /// builtins/tree-walker functions, while keeping the shared depth guard.
+    pub(crate) fn call_vm_direct(
+        &mut self,
+        func: Rc<crate::vm::VmFunction>,
+        args: &[Value],
+    ) -> ChronResult<Value> {
+        if args.len() != func.params().len() {
+            return Err(ChronError::new(format!(
+                "{}() expects {} argument(s), got {}",
+                func.name().unwrap_or("function"),
+                func.params().len(),
+                args.len()
+            )));
+        }
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.depth -= 1;
+            return Err(ChronError::new(
+                "Maximum recursion depth exceeded (infinite recursion?)",
+            ));
+        }
+        let result = crate::vm::call_vm_function(self, func, args);
+        self.depth -= 1;
+        result
+    }
+
     // ------------------------------------------------------------------
     // Statements
     // ------------------------------------------------------------------

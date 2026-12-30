@@ -8,18 +8,41 @@ use std::rc::Rc;
 
 use crate::ast::BinOp;
 
-/// Static location of a variable's chronicle.
+/// Whether a binding keeps an append-only chronicle or a single plain value.
 ///
-/// * `Global(id)` — the shared global bank (also hosts builtins).
-/// * `Local(depth, slot)` — a scope in the current call's scope chain:
+/// The binding analysis marks a slot [`Kind::Chron`] only when the program
+/// observes its history (`x@k`/`x ago k`, `history(x)`, or `rewind x by n`).
+/// Every other binding is [`Kind::Val`], which makes assignment a cheap
+/// replace instead of an unbounded revision log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Plain single-value cell; assignment replaces.
+    Val,
+    /// Append-only chronicle; assignment appends a revision.
+    Chron,
+}
+
+/// Static location of a variable's cell.
+///
+/// * `Global(id, kind)` — the shared global bank (also hosts builtins).
+/// * `Local(depth, slot, kind)` — a scope in the current call's scope chain:
 ///   `depth` parent links up from the scope active at the use site, then
-///   chronicle `slot` in that scope's bank.
-/// * `Up(index)` — a captured scope cell of the running closure.
+///   cell `slot` in that scope's bank.
+/// * `Up(index, kind)` — a captured scope cell of the running closure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loc {
-    Global(u16),
-    Local(u16, u16),
-    Up(u16),
+    Global(u16, Kind),
+    Local(u16, u16, Kind),
+    Up(u16, Kind),
+}
+
+impl Loc {
+    /// The chronicle/plain kind recorded for this location.
+    pub fn kind(self) -> Kind {
+        match self {
+            Loc::Global(_, k) | Loc::Local(_, _, k) | Loc::Up(_, k) => k,
+        }
+    }
 }
 
 /// Compile-time description of one captured variable. At closure creation the
@@ -29,6 +52,7 @@ pub enum Loc {
 pub struct UpDesc {
     pub depth: u16,
     pub slot: u16,
+    pub kind: Kind,
 }
 
 /// A compiled function / top-level script.
@@ -68,13 +92,24 @@ pub enum Op {
     /// Pop `2n` values (key/value pairs in source order) and build a map.
     Map(u16),
 
-    // ---- variables (chronicled slots) -----------------------------------
+    // ---- variables (cells: plain values or chronicles) ------------------
     /// Push the current value (last revision) of a variable.
     Get(Loc),
-    /// Pop a value and APPEND a revision to the variable's chronicle.
+    /// Pop a value and APPEND a revision to a chronicle cell (or replace a
+    /// plain cell). Used by index-store chains; simple variable stores use
+    /// the fused [`Op::Store`].
     Set(Loc),
-    /// Pop a value and RESET the chronicle to `[value]` (function declarations
-    /// use define semantics, matching `Env::define`).
+    /// Fused `Dup; Set`: pop a value, write it to the cell, push it back so
+    /// the assignment expression still yields the assigned value.
+    Store(Loc),
+    /// Fused read-modify-write for `x <op>= rhs` on a plain variable.
+    /// Stack on entry: `[old_current, rhs]` (the compiler emits the initial
+    /// `Get` before evaluating the RHS to preserve evaluation order). Pops
+    /// both, applies `op`, writes the result to the cell and pushes it.
+    Rmw { loc: Loc, op: BinOp },
+    /// Pop a value and RESET the cell to `[value]` / `value` (function
+    /// declarations and parameters use define semantics, matching
+    /// `Env::define`).
     Define(Loc),
 
     // ---- functions / calls ----------------------------------------------
@@ -141,6 +176,18 @@ pub enum Op {
     // ---- plain invocation-local temporaries (loop state, ...) -----------
     TempGet(u16),
     TempSet(u16),
+
+    // ---- fused numeric `for i in range(...)` loop ----------------------
+    /// Sign-aware range condition over numeric temps. Pops nothing; if the
+    /// counter has passed `stop` (using `step`'s sign), jumps to `end`.
+    ForNumCond {
+        val: u16,
+        stop: u16,
+        step: u16,
+        end: usize,
+    },
+    /// Increment the counter temp by the step temp in place.
+    ForNumStep { val: u16, step: u16 },
 
     // ---- compile-time-detected runtime errors --------------------------
     Error(Rc<str>),
