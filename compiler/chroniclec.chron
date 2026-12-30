@@ -1,0 +1,1064 @@
+# ===========================================================================
+# chroniclec.chron -- the Chronicle NATIVE compiler, written in Chronicle.
+#
+# Usage (run from the project root):
+#   dist\chronicle.exe compiler\chroniclec.chron <input.chron> <out_name>
+#
+# It reuses the proven lexer + recursive-descent parser from the self-hosted
+# interpreter, then lowers the map-based AST to Rust source.  The generated
+# Rust is concatenated with compiler/runtime/chronicle_rt.rs and compiled by
+# build_native.ps1 into a standalone native executable.
+#
+# Variables always route through the runtime Env (so chronicles, temporal
+# reads and rewind keep working); user functions become Rust fns plus a
+# closure-env value; calls go through rt_call.
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+func ih_die(msg) {
+    assert(false, msg)
+}
+
+# ---------------------------------------------------------------------------
+# LEXER STATE
+# ---------------------------------------------------------------------------
+LX_SRC = ""
+LX_N = 0
+LX_I = 0
+LX_LINE = 1
+LX_TOKS = []
+
+func lx_peek(off) {
+    j = LX_I + off
+    if j >= LX_N { return "" }
+    return LX_SRC[j]
+}
+
+func lx_advance() {
+    ch = LX_SRC[LX_I]
+    LX_I = LX_I + 1
+    if ch == "\n" { LX_LINE = LX_LINE + 1 }
+    return ch
+}
+
+func lx_emit(kind, value, line) {
+    LX_TOKS = append(LX_TOKS, {kind: kind, value: value, line: line})
+}
+
+func lx_digit(c) {
+    return c >= "0" and c <= "9"
+}
+
+func lx_alpha(c) {
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
+}
+
+func lx_alnum(c) {
+    return lx_alpha(c) or lx_digit(c)
+}
+
+func lx_ws(c) {
+    return c == " " or c == "\t" or c == "\r" or c == "\n"
+}
+
+func lx_keyword(word) {
+    if word == "func" { return "func" }
+    if word == "if" { return "if" }
+    if word == "else" { return "else" }
+    if word == "while" { return "while" }
+    if word == "for" { return "for" }
+    if word == "in" { return "in" }
+    if word == "return" { return "return" }
+    if word == "break" { return "break" }
+    if word == "continue" { return "continue" }
+    if word == "echo" { return "echo" }
+    if word == "rewind" { return "rewind" }
+    if word == "by" { return "by" }
+    if word == "true" { return "true" }
+    if word == "false" { return "false" }
+    if word == "null" { return "null" }
+    if word == "and" { return "and" }
+    if word == "or" { return "or" }
+    if word == "not" { return "not" }
+    if word == "ago" { return "ago" }
+    return ""
+}
+
+func lx_two(t) {
+    if t == "==" { return "==" }
+    if t == "!=" { return "!=" }
+    if t == "<=" { return "<=" }
+    if t == ">=" { return ">=" }
+    if t == "+=" { return "+=" }
+    if t == "-=" { return "-=" }
+    if t == "*=" { return "*=" }
+    if t == "/=" { return "/=" }
+    if t == "&&" { return "and" }
+    if t == "||" { return "or" }
+    return ""
+}
+
+func lx_skip_line() {
+    while LX_I < LX_N and lx_peek(0) != "\n" {
+        LX_I = LX_I + 1
+    }
+}
+
+func lx_block_comment() {
+    LX_I = LX_I + 2
+    while LX_I < LX_N {
+        if lx_peek(0) == "*" and lx_peek(1) == "/" {
+            LX_I = LX_I + 2
+            return
+        }
+        if lx_peek(0) == "\n" { LX_LINE = LX_LINE + 1 }
+        LX_I = LX_I + 1
+    }
+    ih_die("Unterminated block comment")
+}
+
+func lx_number() {
+    start_line = LX_LINE
+    start = LX_I
+    while lx_digit(lx_peek(0)) { LX_I = LX_I + 1 }
+    if lx_peek(0) == "." and lx_digit(lx_peek(1)) {
+        LX_I = LX_I + 1
+        while lx_digit(lx_peek(0)) { LX_I = LX_I + 1 }
+    }
+    text = slice(LX_SRC, start, LX_I)
+    lx_emit("num", num(text), start_line)
+}
+
+func lx_ident() {
+    start_line = LX_LINE
+    start = LX_I
+    while lx_alnum(lx_peek(0)) { LX_I = LX_I + 1 }
+    word = slice(LX_SRC, start, LX_I)
+    kw = lx_keyword(word)
+    if kw == "" {
+        lx_emit("ident", word, start_line)
+    } else {
+        lx_emit(kw, word, start_line)
+    }
+}
+
+func lx_escape(c) {
+    if c == "n" { return "\n" }
+    if c == "t" { return "\t" }
+    if c == "r" { return "\r" }
+    if c == "\\" { return "\\" }
+    if c == "\"" { return "\"" }
+    if c == "'" { return "'" }
+    if c == "0" { return chr(0) }
+    return c
+}
+
+func lx_string(quote) {
+    start_line = LX_LINE
+    LX_I = LX_I + 1
+    buf = builder()
+    while true {
+        c = lx_peek(0)
+        if c == "" { ih_die("Unterminated string literal") }
+        if c == quote {
+            LX_I = LX_I + 1
+            break
+        }
+        if c == "\n" { ih_die("String literal cannot span a line") }
+        if c == "\\" {
+            LX_I = LX_I + 1
+            nxt = lx_peek(0)
+            if nxt == "" { ih_die("Unterminated escape sequence") }
+            LX_I = LX_I + 1
+            push(buf, lx_escape(nxt))
+        } else {
+            push(buf, c)
+            LX_I = LX_I + 1
+        }
+    }
+    lx_emit("str", join(items(buf), ""), start_line)
+}
+
+func lx_raw(quote) {
+    start_line = LX_LINE
+    LX_I = LX_I + 3
+    buf = builder()
+    while LX_I < LX_N {
+        if lx_peek(0) == quote and lx_peek(1) == quote and lx_peek(2) == quote {
+            LX_I = LX_I + 3
+            lx_emit("str", join(items(buf), ""), start_line)
+            return
+        }
+        c = lx_peek(0)
+        if c == "\n" { LX_LINE = LX_LINE + 1 }
+        push(buf, c)
+        LX_I = LX_I + 1
+    }
+    ih_die("Unterminated triple-quoted string")
+}
+
+func lex(src) {
+    LX_SRC = src
+    LX_N = len(src)
+    LX_I = 0
+    LX_LINE = 1
+    LX_TOKS = []
+    while LX_I < LX_N {
+        ch = lx_peek(0)
+        if lx_ws(ch) {
+            lx_advance()
+        } else if ch == "#" {
+            lx_skip_line()
+        } else if ch == "/" and lx_peek(1) == "/" {
+            lx_skip_line()
+        } else if ch == "/" and lx_peek(1) == "*" {
+            lx_block_comment()
+        } else if (ch == "\"" or ch == "'") and lx_peek(1) == ch and lx_peek(2) == ch {
+            lx_raw(ch)
+        } else if lx_digit(ch) {
+            lx_number()
+        } else if lx_alpha(ch) {
+            lx_ident()
+        } else if ch == "\"" or ch == "'" {
+            lx_string(ch)
+        } else {
+            two = slice(LX_SRC, LX_I, LX_I + 2)
+            kind2 = lx_two(two)
+            if kind2 != "" {
+                lx_emit(kind2, two, LX_LINE)
+                LX_I = LX_I + 2
+            } else if contains("+-*/%@(){}[],;:.<>=!", ch) {
+                lx_emit(ch, ch, LX_LINE)
+                LX_I = LX_I + 1
+            } else {
+                ih_die("Unexpected character in lexer: " + ch)
+            }
+        }
+    }
+    lx_emit("eof", null, LX_LINE)
+    return LX_TOKS
+}
+
+# ---------------------------------------------------------------------------
+# PARSER STATE
+# ---------------------------------------------------------------------------
+PA_TP = 0
+
+func pa_pk(off) {
+    j = PA_TP + off
+    if j >= len(LX_TOKS) { return LX_TOKS[len(LX_TOKS) - 1] }
+    return LX_TOKS[j]
+}
+
+func pa_kind() {
+    return pa_pk(0).kind
+}
+
+func pa_adv() {
+    t = LX_TOKS[PA_TP]
+    if PA_TP < len(LX_TOKS) - 1 { PA_TP = PA_TP + 1 }
+    return t
+}
+
+func pa_match(k) {
+    if pa_kind() == k {
+        PA_TP = PA_TP + 1
+        return true
+    }
+    return false
+}
+
+func pa_expect(k, what) {
+    t = pa_pk(0)
+    if t.kind != k {
+        ih_die("Parse error: expected " + what + " (" + k + ") but found " + t.kind)
+    }
+    return pa_adv()
+}
+
+func pa_is_cmp(k) {
+    return k == "==" or k == "!=" or k == "<=" or k == ">=" or k == "<" or k == ">" or k == "in"
+}
+
+func parse_program() {
+    stmts = builder()
+    while pa_kind() != "eof" {
+        if pa_match(";") { continue }
+        push(stmts, parse_stmt())
+        pa_match(";")
+    }
+    return {kind: "program", stmts: items(stmts)}
+}
+
+func parse_block() {
+    pa_expect("{", "block open")
+    stmts = builder()
+    while pa_kind() != "}" and pa_kind() != "eof" {
+        if pa_match(";") { continue }
+        push(stmts, parse_stmt())
+        pa_match(";")
+    }
+    pa_expect("}", "block close")
+    return {kind: "block", stmts: items(stmts)}
+}
+
+func parse_params() {
+    pa_expect("(", "parameter list")
+    params = builder()
+    if pa_kind() != ")" {
+        push(params, pa_expect("ident", "parameter name").value)
+        while pa_match(",") {
+            push(params, pa_expect("ident", "parameter name").value)
+        }
+    }
+    pa_expect(")", "parameter list close")
+    return items(params)
+}
+
+func parse_func_decl() {
+    pa_adv()
+    name = pa_expect("ident", "function name").value
+    params = parse_params()
+    body = parse_block()
+    return {kind: "fdecl", name: name, params: params, body: body}
+}
+
+func parse_func_expr() {
+    pa_adv()
+    name = null
+    if pa_kind() == "ident" { name = pa_adv().value }
+    params = parse_params()
+    body = parse_block()
+    return {kind: "func", name: name, params: params, body: body}
+}
+
+func parse_if() {
+    pa_adv()
+    branches = builder()
+    cond = parse_expr()
+    then_body = parse_block()
+    push(branches, [cond, then_body])
+    else_body = null
+    while pa_match("else") {
+        if pa_match("if") {
+            c2 = parse_expr()
+            b2 = parse_block()
+            push(branches, [c2, b2])
+        } else {
+            else_body = parse_block()
+            break
+        }
+    }
+    return {kind: "if", branches: items(branches), els: else_body}
+}
+
+func parse_while() {
+    pa_adv()
+    cond = parse_expr()
+    body = parse_block()
+    return {kind: "while", cond: cond, body: body}
+}
+
+func parse_for() {
+    pa_adv()
+    variable = pa_expect("ident", "loop variable").value
+    pa_expect("in", "in keyword")
+    iterable = parse_expr()
+    body = parse_block()
+    return {kind: "for", var: variable, iter: iterable, body: body}
+}
+
+func parse_return() {
+    kw = pa_adv()
+    has = false
+    value = null
+    same_line = pa_pk(0).line == kw.line
+    if same_line and pa_kind() != "}" and pa_kind() != "eof" and pa_kind() != ";" {
+        value = parse_expr()
+        has = true
+    }
+    return {kind: "return", value: value, has: has}
+}
+
+func parse_echo() {
+    kw = pa_adv()
+    vals = builder()
+    same_line = pa_pk(0).line == kw.line
+    if same_line and pa_kind() != "}" and pa_kind() != "eof" and pa_kind() != ";" {
+        push(vals, parse_expr())
+        while pa_match(",") {
+            if pa_kind() == "}" or pa_kind() == "eof" or pa_kind() == ";" { break }
+            push(vals, parse_expr())
+        }
+    }
+    return {kind: "echo", vals: items(vals)}
+}
+
+func parse_rewind() {
+    pa_adv()
+    name = pa_expect("ident", "variable name").value
+    pa_expect("by", "by keyword")
+    amount = parse_expr()
+    return {kind: "rewind", name: name, amount: amount}
+}
+
+func parse_stmt() {
+    k = pa_kind()
+    if k == "func" { return parse_func_decl() }
+    if k == "if" { return parse_if() }
+    if k == "while" { return parse_while() }
+    if k == "for" { return parse_for() }
+    if k == "return" { return parse_return() }
+    if k == "break" { pa_adv(); return {kind: "break"} }
+    if k == "continue" { pa_adv(); return {kind: "continue"} }
+    if k == "echo" { return parse_echo() }
+    if k == "rewind" { return parse_rewind() }
+    if k == "{" { return parse_block() }
+    return parse_assign()
+}
+
+func parse_assign() {
+    target = parse_or()
+    k = pa_kind()
+    if k == "=" or k == "+=" or k == "-=" or k == "*=" or k == "/=" {
+        op = pa_adv().kind
+        value = parse_assign()
+        return {kind: "assign", target: target, op: op, value: value}
+    }
+    return target
+}
+
+func parse_expr() {
+    return parse_or()
+}
+
+func parse_or() {
+    left = parse_and()
+    while pa_kind() == "or" {
+        pa_adv()
+        right = parse_and()
+        left = {kind: "bin", op: "or", left: left, right: right}
+    }
+    return left
+}
+
+func parse_and() {
+    left = parse_not()
+    while pa_kind() == "and" {
+        pa_adv()
+        right = parse_not()
+        left = {kind: "bin", op: "and", left: left, right: right}
+    }
+    return left
+}
+
+func parse_not() {
+    if pa_kind() == "not" or pa_kind() == "!" {
+        pa_adv()
+        operand = parse_not()
+        return {kind: "un", op: "not", operand: operand}
+    }
+    return parse_cmp()
+}
+
+func parse_cmp() {
+    left = parse_add()
+    while pa_is_cmp(pa_kind()) {
+        op = pa_adv().kind
+        right = parse_add()
+        left = {kind: "bin", op: op, left: left, right: right}
+    }
+    return left
+}
+
+func parse_add() {
+    left = parse_mul()
+    while pa_kind() == "+" or pa_kind() == "-" {
+        op = pa_adv().kind
+        right = parse_mul()
+        left = {kind: "bin", op: op, left: left, right: right}
+    }
+    return left
+}
+
+func parse_mul() {
+    left = parse_unary()
+    while pa_kind() == "*" or pa_kind() == "/" or pa_kind() == "%" {
+        op = pa_adv().kind
+        right = parse_unary()
+        left = {kind: "bin", op: op, left: left, right: right}
+    }
+    return left
+}
+
+func parse_unary() {
+    if pa_kind() == "-" {
+        pa_adv()
+        return {kind: "un", op: "-", operand: parse_unary()}
+    }
+    if pa_kind() == "not" or pa_kind() == "!" {
+        pa_adv()
+        return {kind: "un", op: "not", operand: parse_unary()}
+    }
+    return parse_postfix()
+}
+
+func parse_arg_list(closing) {
+    args = builder()
+    if pa_kind() != closing {
+        push(args, parse_expr())
+        while pa_match(",") {
+            if pa_kind() == closing { break }
+            push(args, parse_expr())
+        }
+    }
+    pa_expect(closing, "argument list close")
+    return items(args)
+}
+
+func parse_postfix() {
+    node = parse_primary()
+    while true {
+        k = pa_kind()
+        if k == "(" {
+            pa_adv()
+            args = parse_arg_list(")")
+            node = {kind: "call", callee: node, args: args}
+        } else if k == "[" {
+            pa_adv()
+            index = parse_expr()
+            pa_expect("]", "index close")
+            node = {kind: "idx", target: node, index: index}
+        } else if k == "." {
+            pa_adv()
+            field = pa_expect("ident", "field name").value
+            key_node = {kind: "str", value: field}
+            node = {kind: "idx", target: node, index: key_node}
+        } else if k == "@" or k == "ago" {
+            pa_adv()
+            offset = parse_unary()
+            node = {kind: "temp", target: node, offset: offset}
+        } else {
+            break
+        }
+    }
+    return node
+}
+
+func parse_list_lit() {
+    pa_adv()
+    its = builder()
+    if pa_kind() != "]" {
+        push(its, parse_expr())
+        while pa_match(",") {
+            if pa_kind() == "]" { break }
+            push(its, parse_expr())
+        }
+    }
+    pa_expect("]", "list close")
+    return {kind: "list", items: items(its)}
+}
+
+func parse_map_lit() {
+    pa_adv()
+    entries = builder()
+    if pa_kind() != "}" {
+        while true {
+            key_node = null
+            if pa_kind() == "ident" and pa_pk(1).kind == ":" {
+                key_tok = pa_adv()
+                key_node = {kind: "str", value: key_tok.value}
+            } else {
+                key_node = parse_expr()
+            }
+            pa_expect(":", "map colon")
+            value_node = parse_expr()
+            push(entries, [key_node, value_node])
+            if pa_match(",") {
+                if pa_kind() == "}" { break }
+                continue
+            }
+            break
+        }
+    }
+    pa_expect("}", "map close")
+    return {kind: "map", entries: items(entries)}
+}
+
+func parse_primary() {
+    t = pa_pk(0)
+    k = t.kind
+    if k == "num" { pa_adv(); return {kind: "num", value: t.value} }
+    if k == "str" { pa_adv(); return {kind: "str", value: t.value} }
+    if k == "true" { pa_adv(); return {kind: "bool", value: true} }
+    if k == "false" { pa_adv(); return {kind: "bool", value: false} }
+    if k == "null" { pa_adv(); return {kind: "null"} }
+    if k == "ident" { pa_adv(); return {kind: "var", name: t.value} }
+    if k == "(" {
+        pa_adv()
+        e = parse_expr()
+        pa_expect(")", "group close")
+        return e
+    }
+    if k == "[" { return parse_list_lit() }
+    if k == "{" { return parse_map_lit() }
+    if k == "func" { return parse_func_expr() }
+    ih_die("Parse error: expected an expression but found " + k)
+    return {kind: "null"}
+}
+
+# ===========================================================================
+# CODE GENERATION STATE
+# ===========================================================================
+CG_FNS = builder()
+CG_FID = 0
+CG_TID = 0
+
+func newtmp(prefix) {
+    CG_TID = CG_TID + 1
+    return "__" + prefix + str(CG_TID)
+}
+
+# ---------------------------------------------------------------------------
+# Rust literal escaping
+# ---------------------------------------------------------------------------
+func hex_digit(d) {
+    if d < 10 { return chr(ord("0") + d) }
+    return chr(ord("a") + d - 10)
+}
+
+func to_hex(code) {
+    if code == 0 { return "0" }
+    buf = builder()
+    c = code
+    while c > 0 {
+        push(buf, hex_digit(c % 16))
+        c = floor(c / 16)
+    }
+    digits = items(buf)
+    rev = builder()
+    i = len(digits) - 1
+    while i >= 0 {
+        push(rev, digits[i])
+        i = i - 1
+    }
+    return join(items(rev), "")
+}
+
+# Quote a Chronicle string value as a valid Rust &str literal (with quotes).
+func cg_quote(s) {
+    buf = builder()
+    push(buf, "\"")
+    i = 0
+    n = len(s)
+    while i < n {
+        c = s[i]
+        o = ord(c)
+        if c == "\"" {
+            push(buf, "\\\"")
+        } else if c == "\\" {
+            push(buf, "\\\\")
+        } else if c == "\n" {
+            push(buf, "\\n")
+        } else if c == "\t" {
+            push(buf, "\\t")
+        } else if c == "\r" {
+            push(buf, "\\r")
+        } else if o < 32 {
+            push(buf, "\\u{" + to_hex(o) + "}")
+        } else if o < 127 {
+            push(buf, c)
+        } else {
+            push(buf, "\\u{" + to_hex(o) + "}")
+        }
+        i = i + 1
+    }
+    push(buf, "\"")
+    return join(items(buf), "")
+}
+
+func cg_param_list(params) {
+    buf = builder()
+    i = 0
+    while i < len(params) {
+        if i > 0 { push(buf, ", ") }
+        push(buf, cg_quote(params[i]))
+        i = i + 1
+    }
+    return "vec![" + join(items(buf), "") + "]"
+}
+
+# ---------------------------------------------------------------------------
+# Function generation.  Every Chronicle function becomes a Rust fn with the
+# uniform signature (env, args); parameters are already bound in `env` by
+# rt_call.  Nested functions are appended to CG_FNS as separate top-level fns.
+# ---------------------------------------------------------------------------
+func gen_func(params, body) {
+    CG_FID = CG_FID + 1
+    fid = CG_FID
+    src = "fn f_" + str(fid) + "(env: Rc<Env>, _args: Vec<Val>) -> Val {\n"
+    src = src + cg_stmts(body.stmts, "    ", 0)
+    src = src + "    return Val::Null;\n"
+    src = src + "}\n\n"
+    push(CG_FNS, src)
+    return fid
+}
+
+func fn_value_expr(fname, params, fid) {
+    return "rt_fn(" + cg_quote(fname) + ", " + cg_param_list(params) + ", env.clone(), f_" + str(fid) + ")"
+}
+
+# ---------------------------------------------------------------------------
+# Assignment target store (copy-on-write for index chains).
+# Returns Rust statements that store `valname` into `target`.
+# ---------------------------------------------------------------------------
+func gen_store(target, valname) {
+    if target.kind == "var" {
+        return "rt_set(&env, " + cg_quote(target.name) + ", " + valname + "); "
+    }
+    if target.kind == "idx" {
+        kt = newtmp("k")
+        bt = newtmp("b")
+        nt = newtmp("n")
+        s = "let " + kt + " = " + cg_expr(target.index) + "; "
+        s = s + "let " + bt + " = " + cg_expr(target.target) + "; "
+        s = s + "let " + nt + " = rt_copy_with(" + bt + ", " + kt + ", " + valname + "); "
+        s = s + gen_store(target.target, nt)
+        return s
+    }
+    return "rt_die(\"Invalid assignment target\"); "
+}
+
+func cg_assign(n) {
+    target = n.target
+    if n.op == "=" {
+        vt = newtmp("v")
+        s = "{ let " + vt + " = " + cg_expr(n.value) + "; "
+        s = s + gen_store(target, vt + ".clone()")
+        s = s + vt + " }"
+        return s
+    }
+    ct = newtmp("c")
+    rt = newtmp("r")
+    vt = newtmp("v")
+    opc = slice(n.op, 0, 1)
+    s = "{ let " + ct + " = " + cg_expr(target) + "; "
+    s = s + "let " + rt + " = " + cg_expr(n.value) + "; "
+    s = s + "let " + vt + " = rt_binop(" + cg_quote(opc) + ", " + ct + ", " + rt + "); "
+    s = s + gen_store(target, vt + ".clone()")
+    s = s + vt + " }"
+    return s
+}
+
+# ---------------------------------------------------------------------------
+# Expression codegen: every expression renders to a Rust expression of type
+# Val.  Complex/order-sensitive forms render as a single-line block.
+# ---------------------------------------------------------------------------
+func cg_bin(n) {
+    if n.op == "and" {
+        lt = newtmp("l")
+        return "{ let " + lt + " = " + cg_expr(n.left) + "; if rt_truthy(" + lt + ".clone()) { " + cg_expr(n.right) + " } else { " + lt + " } }"
+    }
+    if n.op == "or" {
+        lt = newtmp("l")
+        return "{ let " + lt + " = " + cg_expr(n.left) + "; if rt_truthy(" + lt + ".clone()) { " + lt + " } else { " + cg_expr(n.right) + " } }"
+    }
+    lt = newtmp("l")
+    rt = newtmp("r")
+    return "{ let " + lt + " = " + cg_expr(n.left) + "; let " + rt + " = " + cg_expr(n.right) + "; rt_binop(" + cg_quote(n.op) + ", " + lt + ", " + rt + ") }"
+}
+
+func cg_un(n) {
+    vt = newtmp("u")
+    if n.op == "-" {
+        return "{ let " + vt + " = " + cg_expr(n.operand) + "; rt_neg(" + vt + ") }"
+    }
+    return "{ let " + vt + " = " + cg_expr(n.operand) + "; Val::Bool(!rt_truthy(" + vt + ")) }"
+}
+
+func cg_call(n) {
+    # Special form: history(variable) returns the full chronicle.
+    if n.callee.kind == "var" and n.callee.name == "history" {
+        if len(n.args) == 1 and n.args[0].kind == "var" {
+            return "rt_history(&env, " + cg_quote(n.args[0].name) + ")"
+        }
+        return "rt_die(\"history() expects one variable name, e.g. history(score)\")"
+    }
+    ft = newtmp("f")
+    s = "{ let " + ft + " = " + cg_expr(n.callee) + "; "
+    names = builder()
+    i = 0
+    while i < len(n.args) {
+        at = newtmp("a")
+        s = s + "let " + at + " = " + cg_expr(n.args[i]) + "; "
+        push(names, at)
+        i = i + 1
+    }
+    s = s + "rt_call(" + ft + ", vec![" + join(items(names), ", ") + "]) }"
+    return s
+}
+
+func cg_expr(n) {
+    k = n.kind
+
+    if k == "num" {
+        return "Val::Num(" + str(n.value) + "f64)"
+    }
+    if k == "str" {
+        return "rt_s(" + cg_quote(n.value) + ")"
+    }
+    if k == "bool" {
+        if n.value {
+            return "Val::Bool(true)"
+        }
+        return "Val::Bool(false)"
+    }
+    if k == "null" {
+        return "Val::Null"
+    }
+    if k == "var" {
+        return "rt_get(&env, " + cg_quote(n.name) + ")"
+    }
+
+    if k == "list" {
+        parts = builder()
+        i = 0
+        while i < len(n.items) {
+            if i > 0 { push(parts, ", ") }
+            push(parts, cg_expr(n.items[i]))
+            i = i + 1
+        }
+        return "Val::List(Rc::new(vec![" + join(items(parts), "") + "]))"
+    }
+
+    if k == "map" {
+        parts = builder()
+        i = 0
+        while i < len(n.entries) {
+            pair = n.entries[i]
+            if i > 0 { push(parts, ", ") }
+            push(parts, "(rt_map_key(" + cg_expr(pair[0]) + "), " + cg_expr(pair[1]) + ")")
+            i = i + 1
+        }
+        return "Val::Map(Rc::new(vec![" + join(items(parts), "") + "]))"
+    }
+
+    if k == "func" {
+        fname = "anonymous"
+        if n.name != null {
+            fname = n.name
+        }
+        fid = gen_func(n.params, n.body)
+        return fn_value_expr(fname, n.params, fid)
+    }
+
+    if k == "assign" {
+        return cg_assign(n)
+    }
+    if k == "bin" {
+        return cg_bin(n)
+    }
+    if k == "un" {
+        return cg_un(n)
+    }
+    if k == "call" {
+        return cg_call(n)
+    }
+
+    if k == "idx" {
+        ct = newtmp("c")
+        kt = newtmp("k")
+        return "{ let " + ct + " = " + cg_expr(n.target) + "; let " + kt + " = " + cg_expr(n.index) + "; rt_index_get(" + ct + ", " + kt + ") }"
+    }
+
+    if k == "temp" {
+        if n.target.kind == "var" {
+            return "rt_at(&env, " + cg_quote(n.target.name) + ", " + cg_expr(n.offset) + ")"
+        }
+        return "rt_die(\"'@' / 'ago' only reads a variable's history\")"
+    }
+
+    ih_die("chroniclec: cannot generate expression for node kind '" + k + "'")
+    return "Val::Null"
+}
+
+# ---------------------------------------------------------------------------
+# Statement codegen.  `loops` counts enclosing Chronicle loops in the CURRENT
+# function so break/continue outside a loop become runtime errors.
+# ---------------------------------------------------------------------------
+func cg_stmts(stmts, ind, loops) {
+    out = builder()
+    i = 0
+    while i < len(stmts) {
+        push(out, cg_stmt(stmts[i], ind, loops))
+        i = i + 1
+    }
+    return join(items(out), "")
+}
+
+func cg_stmt(n, ind, loops) {
+    k = n.kind
+    i1 = ind + "    "
+
+    if k == "echo" {
+        if len(n.vals) == 0 {
+            return ind + "rt_echo(vec![]);\n"
+        }
+        s = ind + "{ "
+        names = builder()
+        i = 0
+        while i < len(n.vals) {
+            vn = newtmp("ev")
+            s = s + "let " + vn + " = " + cg_expr(n.vals[i]) + "; "
+            push(names, vn)
+            i = i + 1
+        }
+        s = s + "rt_echo(vec![" + join(items(names), ", ") + "]); };\n"
+        return s
+    }
+
+    if k == "block" {
+        s = ind + "{\n"
+        s = s + i1 + "let env = rt_child(&env);\n"
+        s = s + cg_stmts(n.stmts, i1, loops)
+        s = s + ind + "}\n"
+        return s
+    }
+
+    if k == "if" {
+        brs = n.branches
+        s = ""
+        bi = 0
+        while bi < len(brs) {
+            pair = brs[bi]
+            if bi == 0 {
+                s = s + ind + "if rt_truthy(" + cg_expr(pair[0]) + ") {\n"
+            } else {
+                s = s + ind + "} else if rt_truthy(" + cg_expr(pair[0]) + ") {\n"
+            }
+            s = s + i1 + "let env = rt_child(&env);\n"
+            s = s + cg_stmts(pair[1].stmts, i1, loops)
+            bi = bi + 1
+        }
+        if n.els != null {
+            s = s + ind + "} else {\n"
+            s = s + i1 + "let env = rt_child(&env);\n"
+            s = s + cg_stmts(n.els.stmts, i1, loops)
+        }
+        s = s + ind + "}\n"
+        return s
+    }
+
+    if k == "while" {
+        s = ind + "while rt_truthy(" + cg_expr(n.cond) + ") {\n"
+        s = s + i1 + "let env = rt_child(&env);\n"
+        s = s + cg_stmts(n.body.stmts, i1, loops + 1)
+        s = s + ind + "}\n"
+        return s
+    }
+
+    if k == "for" {
+        seq = newtmp("seq")
+        it = newtmp("it")
+        s = ind + "let " + seq + " = rt_to_iter(" + cg_expr(n.iter) + ");\n"
+        s = s + ind + "for " + it + " in " + seq + " {\n"
+        s = s + i1 + "let env = rt_child(&env);\n"
+        s = s + i1 + "rt_define(&env, " + cg_quote(n.var) + ", " + it + ");\n"
+        s = s + cg_stmts(n.body.stmts, i1, loops + 1)
+        s = s + ind + "}\n"
+        return s
+    }
+
+    if k == "return" {
+        if n.has {
+            return ind + "return " + cg_expr(n.value) + ";\n"
+        }
+        return ind + "return Val::Null;\n"
+    }
+
+    if k == "break" {
+        if loops > 0 {
+            return ind + "break;\n"
+        }
+        return ind + "rt_die(\"'break' outside of a loop\");\n"
+    }
+
+    if k == "continue" {
+        if loops > 0 {
+            return ind + "continue;\n"
+        }
+        return ind + "rt_die(\"'continue' outside of a loop\");\n"
+    }
+
+    if k == "rewind" {
+        return ind + "rt_rewind(&env, " + cg_quote(n.name) + ", " + cg_expr(n.amount) + ");\n"
+    }
+
+    if k == "fdecl" {
+        fid = gen_func(n.params, n.body)
+        fv = fn_value_expr(n.name, n.params, fid)
+        return ind + "rt_define(&env, " + cg_quote(n.name) + ", " + fv + ");\n"
+    }
+
+    # Expression statement (calls, assignments, bare expressions).
+    return ind + cg_expr(n) + ";\n"
+}
+
+# ---------------------------------------------------------------------------
+# Static native entry point.  chron_prog owns the compiled top-level body.
+# ---------------------------------------------------------------------------
+MAIN_RS = """
+fn main() {
+    let env = rt_boot();
+    rt_install(&env);
+    let __cli: Vec<Val> = std::env::args()
+        .skip(1)
+        .map(|a| Val::Str(Rc::from(a.as_str())))
+        .collect();
+    rt_define(&env, "arguments", Val::List(Rc::new(__cli)));
+    chron_prog(env);
+}
+"""
+
+# ---------------------------------------------------------------------------
+# Driver
+# ---------------------------------------------------------------------------
+if len(arguments) < 2 {
+    echo "usage: chroniclec <input.chron> <out_name>"
+    assert(false, "chroniclec: missing input/output arguments")
+}
+
+IN_PATH = arguments[0]
+OUT_NAME = arguments[1]
+
+SRC = read_file(IN_PATH)
+lex(SRC)
+PA_TP = 0
+tree = parse_program()
+
+CG_FNS = builder()
+CG_FID = 0
+CG_TID = 0
+
+body = cg_stmts(tree.stmts, "    ", 0)
+fns = join(items(CG_FNS), "")
+
+gen = "// Generated by chroniclec from " + IN_PATH + ". Do not edit by hand.\n"
+gen = gen + "// The Chronicle runtime is prepended from compiler/runtime/chronicle_rt.rs.\n\n"
+gen = gen + fns
+gen = gen + "fn chron_prog(env: Rc<Env>) -> Val {\n"
+gen = gen + body
+gen = gen + "    return Val::Null;\n"
+gen = gen + "}\n"
+gen = gen + MAIN_RS
+
+RT_SRC = read_file("compiler/runtime/chronicle_rt.rs")
+allow = "#![allow(unused_variables, unused_mut, dead_code, unreachable_code, unused_parens, unused_imports, unused_assignments)]\n"
+full = allow + RT_SRC + "\n" + gen
+
+OUT_PATH = "build/native/" + OUT_NAME + ".rs"
+write_file(OUT_PATH, full)
+echo "chroniclec: " + IN_PATH + " -> " + OUT_PATH + " (" + str(len(full)) + " bytes)"

@@ -1,0 +1,22 @@
+# fib.chron -- recursion + loop selftest for the native compiler.
+
+func fib(n) {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+echo "fib(10) = " + str(fib(10))
+
+total = 0
+for i in range(1, 11) {
+    total = total + i
+}
+echo "sum(1..10) = " + str(total)
+
+assert(fib(0) == 0)
+assert(fib(1) == 1)
+assert(fib(10) == 55)
+assert(total == 55)
+echo "FIB SELFTEST OK"

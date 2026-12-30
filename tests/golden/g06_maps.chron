@@ -1,0 +1,21 @@
+# g06_maps.chron - ordered maps, key access and map builtins.
+person = {name: "Ada", age: 36, city: "London"}
+echo person
+echo person.name
+echo person["age"]
+echo person.city
+echo len(person)
+echo keys(person)
+echo values(person)
+echo get(person, "name")
+echo get(person, "job", "engineer")
+
+person = put(person, "job", "engineer")
+echo person
+echo person.job
+
+m = {a: 1, b: 2}
+m["c"] = 3
+echo m
+echo m@1
+echo contains(keys(m), "a")

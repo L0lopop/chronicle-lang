@@ -1,0 +1,21 @@
+# g14_freeze_restore.chron - freeze snapshots the timeline; restore rolls it back.
+x = 1
+y = 100
+moment = freeze()
+echo "before:", x, y
+x = 2
+x = 3
+y = 200
+echo "changed:", x, y
+echo history(x)
+restore(moment)
+echo "restored:", x, y
+echo history(x)
+
+score = 5
+checkpoint = freeze()
+score += 10
+score += 10
+echo "later:", score
+restore(checkpoint)
+echo "back:", score

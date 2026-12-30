@@ -1,0 +1,78 @@
+# ===========================================================================
+# 07_shopping_cart.chron
+# Shopping cart of item maps (name/price/qty): an itemized receipt computed
+# with a loop and reduce, followed by the copy-on-write story. Editing one
+# item with index assignment copies the cart, so cart@1 and history(cart)
+# still hold the original revision.
+# ===========================================================================
+
+echo "=============================================="
+echo "       CHRONICLE MARKET -- RECEIPT"
+echo "=============================================="
+
+# Right-pad a value converted to a string so receipt columns line up.
+func pad(text, width) {
+  row = text
+  while len(row) < width { row = row + " " }
+  return row
+}
+
+cart = [
+  {name: "Notebook",     price: 3.5,  qty: 2},
+  {name: "Pen Set",      price: 2.25, qty: 2},
+  {name: "Coffee Beans", price: 8,    qty: 2},
+  {name: "Oat Milk",     price: 2.75, qty: 2},
+  {name: "Ceramic Mug",  price: 7,    qty: 1}
+]
+
+tax_rate = 0.1
+
+echo pad("ITEM", 14), pad("QTY", 4), pad("PRICE", 6), "LINE"
+echo "----------------------------------------------"
+
+subtotal = 0
+for item in cart {
+  line_total = item.price * item.qty
+  subtotal = subtotal + line_total
+  echo pad(item.name, 14), pad(str(item.qty), 4), pad(str(item.price), 6), line_total
+}
+
+tax = subtotal * tax_rate
+total = subtotal + tax
+units = reduce(cart, func(sum, item) { return sum + item.qty }, 0)
+
+echo "----------------------------------------------"
+echo "Units:", units, " Items:", len(cart)
+echo "Subtotal: $" + str(subtotal)
+echo "Tax (10%): $" + str(tax)
+echo "TOTAL: $" + str(total)
+
+assert(units == 9, "nine units across the cart")
+assert(subtotal == 40, "subtotal is 40")
+assert(total == 44, "total after 10% tax is 44")
+
+# ---- copy-on-write: the past is never overwritten -------------------------
+echo
+echo "=============================================="
+echo "  COPY-ON-WRITE: THE CART REMEMBERS"
+echo "=============================================="
+echo "Revisions before edit:", len(history(cart))
+
+# Replace the second item (index 1). put() builds a new map, and the index
+# assignment copies the list instead of mutating the revision in place.
+cart[1] = put(cart[1], "qty", 5)
+
+echo "Revisions after edit:", len(history(cart))
+echo "Current cart[1]:", cart[1].name, "qty", cart[1].qty
+
+previous = cart@1
+echo "cart@1 cart[1]:", previous[1].name, "qty", previous[1].qty
+
+first = history(cart)[0]
+echo "history(cart)[0] qty:", first[1].qty
+assert(cart[1].qty == 5, "current revision has qty 5")
+assert(previous[1].qty == 2, "previous revision keeps qty 2")
+
+echo
+echo "Full previous revision via cart@1:"
+echo cart@1

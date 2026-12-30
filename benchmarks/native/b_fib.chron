@@ -1,0 +1,22 @@
+# ===========================================================================
+# b_fib.chron - native-pipeline recursive Fibonacci benchmark.
+#
+# Naive double recursion with no memoization. fib(26) performs roughly
+# 393,000 function calls, so this measures call/return overhead rather
+# than arithmetic. Prints one result line, checks the known value
+# fib(26) = 121393, then emits the stable "BENCH OK fib" marker.
+# ===========================================================================
+
+func fib(n) {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+result = fib(26)
+
+echo "fib26", result
+
+assert(result == 121393, "fib(26) must equal 121393")
+echo "BENCH OK fib"

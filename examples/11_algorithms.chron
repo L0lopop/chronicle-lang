@@ -1,0 +1,109 @@
+# ===========================================================================
+# 11_algorithms.chron
+# Euclid's GCD, trial-division primality, binary search and insertion sort
+# (loops plus index assignment), cross-checked against built-in sort().
+# Fixed inputs make every result deterministic.
+# ===========================================================================
+
+echo "=============================================="
+echo "      CHRONICLE ALGORITHM COLLECTION"
+echo "=============================================="
+
+# ---- 1. Euclid's greatest common divisor -----------------------------------
+func gcd(a, b) {
+  while b != 0 {
+    remainder = a % b
+    a = b
+    b = remainder
+  }
+  return a
+}
+
+echo
+echo "1) EUCLID'S GCD"
+gcd_pairs = [[48, 18], [1071, 462], [270, 192], [17, 5]]
+for pair in gcd_pairs {
+  answer = gcd(pair[0], pair[1])
+  echo "  gcd(" + str(pair[0]) + ", " + str(pair[1]) + ") = " + str(answer)
+}
+assert(gcd(48, 18) == 6 and gcd(1071, 462) == 21, "gcd values")
+assert(gcd(270, 192) == 6 and gcd(17, 5) == 1, "gcd values")
+
+# ---- 2. Trial-division primality test --------------------------------------
+func is_prime(n) {
+  if n < 2 { return false }
+  if n == 2 { return true }
+  if n % 2 == 0 { return false }
+  divisor = 3
+  while divisor * divisor <= n {
+    if n % divisor == 0 { return false }
+    divisor = divisor + 2
+  }
+  return true
+}
+
+echo
+echo "2) PRIMALITY TEST"
+candidates = [2, 3, 4, 17, 21, 29, 49, 97, 100]
+for n in candidates {
+  verdict = "composite"
+  if is_prime(n) { verdict = "prime" }
+  echo "  " + str(n) + " -> " + verdict
+}
+primes = filter(range(2, 31), is_prime)
+echo "  Primes from 2 to 30: " + str(primes)
+assert(primes == [2, 3, 5, 7, 11, 13, 17, 19, 23, 29], "primes 2 through 30")
+assert(is_prime(97) and not is_prime(49), "97 prime, 49 composite")
+
+# ---- 3. Binary search on a sorted list -------------------------------------
+func binary_search(xs, target) {
+  low = 0
+  high = len(xs) - 1
+  while low <= high {
+    mid = floor((low + high) / 2)
+    if xs[mid] == target { return mid }
+    if xs[mid] < target { low = mid + 1 } else { high = mid - 1 }
+  }
+  return -1
+}
+
+sorted_scores = [12, 20, 31, 44, 58, 63, 77, 89, 94, 102]
+echo
+echo "3) BINARY SEARCH"
+echo "  Sorted input: " + str(sorted_scores)
+for target in [58, 102, 12, 50] {
+  position = binary_search(sorted_scores, target)
+  if position >= 0 { echo "  target " + str(target) + " found at index " + str(position) } else { echo "  target " + str(target) + " not found (returned -1)" }
+}
+assert(binary_search(sorted_scores, 58) == 4 and binary_search(sorted_scores, 102) == 9, "middle and last")
+assert(binary_search(sorted_scores, 12) == 0 and binary_search(sorted_scores, 50) == -1, "first and missing")
+
+# ---- 4. Insertion sort with loops and index assignment ---------------------
+func insertion_sort(a) {
+  i = 1
+  while i < len(a) {
+    key = a[i]
+    j = i - 1
+    while j >= 0 and a[j] > key {
+      a[j + 1] = a[j]
+      j = j - 1
+    }
+    a[j + 1] = key
+    i = i + 1
+  }
+  return a
+}
+
+messy = [64, 25, 12, 90, 11, 22, 25, 37]
+manual = insertion_sort(messy)
+builtin = sort(messy)
+echo
+echo "4) INSERTION SORT (manual loops + index assignment)"
+echo "  Input:     " + str(messy)
+echo "  Manual:    " + str(manual)
+echo "  Built-in:  " + str(builtin)
+assert(manual == [11, 12, 22, 25, 25, 37, 64, 90], "insertion sort result")
+assert(manual == builtin and messy == [64, 25, 12, 90, 11, 22, 25, 37], "matches built-in; input untouched")
+
+echo
+echo "All algorithm checks passed."

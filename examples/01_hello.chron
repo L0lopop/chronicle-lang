@@ -1,0 +1,26 @@
+# ===========================================================================
+# 01 - Hello, Chronicle!
+#
+# A friendly first program. It uses echo to print text and comments (like
+# this one) to explain the code. Chronicle is a small programming language
+# with a memory of the past: every assignment to a variable is recorded, so
+# a program can look back at earlier values, rewind them, or restore a whole
+# snapshot of the timeline. Later examples explore that; here we say hello.
+# ===========================================================================
+
+# echo prints each argument separated by single spaces, then a newline.
+echo "Hello, Chronicle!"
+echo "Hello,", "world!"
+
+# A bare echo prints a blank line, which helps group the output.
+echo
+
+# Comments start with '#' or '//' and are ignored while the program runs.
+# The lines below introduce the ideas shown in examples 02 and 03.
+echo "Chronicle variables keep a chronicle of every value they hold."
+echo "Read an earlier revision with x@1 (or the words 'x ago 1')."
+echo "Erase recent revisions with the statement 'rewind x by 1'."
+echo "Save the whole timeline with freeze() and undo it with restore()."
+
+echo
+echo "That is all for now. Continue with 02_variables.chron."

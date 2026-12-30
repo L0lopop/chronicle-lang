@@ -1,0 +1,41 @@
+# ===========================================================================
+# strings.chron - bulk string building and processing benchmark.
+# Builds 10,000 short tokens with a builder (avoiding quadratic string
+# concatenation), joins them with commas into one string, then splits it
+# back apart, replaces a prefix in bulk and measures lengths. A small
+# position-weighted checksum over the split tokens is printed instead of
+# the large strings themselves.
+# ===========================================================================
+
+count = 10000
+modulus = 1000000007
+
+builder = builder()
+for i in range(count) {
+    push(builder, "item" + str(i))
+}
+tokens = items(builder)
+
+text = join(tokens, ",")
+parts = split(text, ",")
+replaced = replace(text, "item", "entry")
+
+checksum = reduce(
+    parts,
+    func(acc, s) { return (acc * 31 + len(s)) % modulus },
+    0
+)
+
+echo "token_count", len(tokens)
+echo "text_length", len(text)
+echo "split_count", len(parts)
+echo "replaced_length", len(replaced)
+echo "checksum", checksum
+
+assert(len(tokens) == count, "builder holds count tokens")
+assert(len(parts) == count, "split recovers count tokens")
+assert(parts[0] == "item0", "first token round-trips")
+assert(parts[count - 1] == "item9999", "last token round-trips")
+assert(starts_with(text, "item0,item1,"), "joined prefix is stable")
+assert(len(replaced) == len(text) + count, "each item becomes entry (+1 char)")
+echo "STRINGS OK"

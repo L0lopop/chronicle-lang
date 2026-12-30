@@ -1,0 +1,344 @@
+# ===========================================================================
+# Chronicle collection suite: lists, maps, strings, builders, nested
+# copy-on-write updates and higher-order collection functions.
+# Success paths only; every assertion must hold.
+# ===========================================================================
+
+# ---- 1. List literals and indexing ----
+assert([] == [], "empty list literal")
+assert(len([]) == 0, "empty list length")
+
+mixed = [1, "two", true, null]
+assert(len(mixed) == 4, "mixed list length")
+assert(mixed[0] == 1, "mixed index 0")
+assert(mixed[1] == "two", "mixed index 1")
+assert(mixed[2] == true, "mixed index 2")
+assert(mixed[3] == null, "mixed index 3")
+assert(mixed[-1] == null, "negative index reaches last")
+assert(mixed[-4] == 1, "negative index reaches first")
+
+trailing = [1, 2, 3,]
+assert(trailing == [1, 2, 3], "trailing comma in list literal")
+
+nested = [[1, 2], [3, 4], [5, 6]]
+assert(nested[1] == [3, 4], "nested row")
+assert(nested[1][0] == 3, "nested positive indexing")
+assert(nested[-1][-1] == 6, "nested negative indexing")
+assert([10, 20, 30][2] == 30, "index directly on a list literal")
+
+single = ["only"]
+assert(single[-1] == "only", "negative index on one-element list")
+
+# ---- 2. append / prepend / concat ----
+base = [1, 2]
+grown = append(base, 3)
+assert(grown == [1, 2, 3], "append returns extended list")
+assert(base == [1, 2], "append does not mutate original")
+assert(append([], "x") == ["x"], "append to empty list")
+assert(append(append([], 1), 2) == [1, 2], "chained append")
+
+front = prepend(base, 0)
+assert(front == [0, 1, 2], "prepend returns extended list")
+assert(base == [1, 2], "prepend does not mutate original")
+assert(prepend([], "z") == ["z"], "prepend to empty list")
+
+assert(concat([1, 2], [3, 4]) == [1, 2, 3, 4], "concat two lists")
+assert(concat([], [1]) == [1], "concat empty left")
+assert(concat([1], []) == [1], "concat empty right")
+assert(concat([], []) == [], "concat both empty")
+assert(base == [1, 2], "concat leaves inputs intact")
+assert([1, 2] + [3] == [1, 2, 3], "plus operator concatenates lists")
+
+# ---- 3. slice (lists) ----
+digits = [0, 1, 2, 3, 4, 5]
+assert(slice(digits, 1, 4) == [1, 2, 3], "slice middle")
+assert(slice(digits, 2) == [2, 3, 4, 5], "slice with omitted end")
+assert(slice(digits, 0) == digits, "slice from zero with omitted end")
+assert(slice(digits, -2) == [4, 5], "slice negative start")
+assert(slice(digits, 0, -2) == [0, 1, 2, 3], "slice negative end")
+assert(slice(digits, -4, -1) == [2, 3, 4], "slice both bounds negative")
+assert(slice(digits, 2, 99) == [2, 3, 4, 5], "slice end beyond length clamps")
+assert(slice(digits, 9, 12) == [], "slice start beyond length is empty")
+assert(slice(digits, 4, 2) == [], "slice with reversed bounds is empty")
+assert(digits == [0, 1, 2, 3, 4, 5], "slice does not mutate source")
+
+# ---- 4. reverse / sort / contains / equality ----
+assert(reverse([1, 2, 3]) == [3, 2, 1], "reverse list")
+assert(reverse([]) == [], "reverse empty list")
+assert(reverse([42]) == [42], "reverse singleton")
+rev_src = [1, 2, 3]
+rev_out = reverse(rev_src)
+assert(rev_src == [1, 2, 3] and rev_out == [3, 2, 1], "reverse is non-destructive")
+
+assert(sort([3, 1, 2]) == [1, 2, 3], "sort numbers")
+assert(sort(["c", "a", "b"]) == ["a", "b", "c"], "sort strings")
+assert(sort([1, 1, 2, 0]) == [0, 1, 1, 2], "sort with duplicates")
+assert(sort([]) == [], "sort empty list")
+sort_src = [3, 1, 2]
+sort_out = sort(sort_src)
+assert(sort_src == [3, 1, 2] and sort_out == [1, 2, 3], "sort is non-destructive")
+
+assert(contains([1, 2, 3], 2), "contains present element")
+assert(not contains([1, 2, 3], 9), "contains absent element")
+assert(not contains([true, false], 1), "contains keeps bool distinct from number")
+assert(contains([[1, 2], [3, 4]], [1, 2]), "contains uses deep equality")
+assert(contains([{a: 1}, {b: 2}], {b: 2}), "contains finds deep map member")
+assert(not contains([[1, 2]], [1, 3]), "contains rejects deep mismatch")
+
+assert([1, 2, 3] == [1, 2, 3], "list deep equality")
+assert([1, 2, 3] != [3, 2, 1], "list equality is order sensitive")
+assert([1, 2, 3] != [1, 2], "different lengths are unequal")
+assert([1, 2] == [1.0, 2.0], "numeric equality crosses int and float")
+assert([[1, 2], [3, [4, 5]]] == [[1, 2], [3, [4, 5]]], "nested deep equality")
+assert([[1, 2], [3, 4]] != [[1, 2], [3, 5]], "nested deep inequality")
+assert({a: 1, b: 2} == {b: 2, a: 1}, "map equality ignores insertion order")
+
+# ---- 5. range: one, two and three argument forms ----
+assert(range(0) == [], "range zero")
+assert(range(1) == [0], "range one element")
+assert(range(4) == [0, 1, 2, 3], "range one arg")
+assert(range(2, 6) == [2, 3, 4, 5], "range two args")
+assert(range(-2, 3) == [-2, -1, 0, 1, 2], "range with negative start")
+assert(range(1, 10, 3) == [1, 4, 7], "range positive step")
+assert(range(10, 0, -2) == [10, 8, 6, 4, 2], "range negative step")
+assert(range(5, 5) == [], "range equal bounds is empty")
+
+# ---- 6. Maps: literals, access, get, put, order, equality ----
+empty_map = {}
+assert(len(empty_map) == 0, "empty map length")
+
+person = {name: "Ada", role: "engineer"}
+assert(len(person) == 2, "map length")
+assert(person["name"] == "Ada", "identifier key with bracket access")
+assert(person.role == "engineer", "identifier key with dot access")
+
+quoted = {"first-name": "Grace", "last name": "Hopper"}
+assert(quoted["first-name"] == "Grace", "quoted key containing a dash")
+assert(quoted["last name"] == "Hopper", "quoted key containing a space")
+
+mixed_map = {a: 1, "b": 2, c: 3}
+assert(mixed_map["a"] == 1 and mixed_map["b"] == 2 and mixed_map.c == 3,
+       "mixed identifier and string keys")
+
+assert(get(person, "name") == "Ada", "get existing key")
+assert(get(person, "missing") == null, "get missing key defaults to null")
+assert(get(person, "missing", "d") == "d", "get missing key with default")
+assert(get(person, "role", "unused") == "engineer", "get existing ignores default")
+
+with_city = put(person, "city", "London")
+assert(with_city["city"] == "London", "put adds a new key")
+assert(not contains(person, "city"), "put leaves original without new key")
+assert(person == {name: "Ada", role: "engineer"}, "put does not mutate original")
+
+renamed = put(person, "role", "analyst")
+assert(renamed.role == "analyst", "put overwrites an existing value")
+assert(person.role == "engineer", "overwriting put leaves original intact")
+assert(keys(renamed) == ["name", "role"], "overwrite keeps original key position")
+
+assert(keys(person) == ["name", "role"], "keys follow insertion order")
+assert(values(person) == ["Ada", "engineer"], "values follow insertion order")
+
+ordered = {z: 1, a: 2, m: 3}
+assert(keys(ordered) == ["z", "a", "m"], "keys preserve literal order")
+assert(values(ordered) == [1, 2, 3], "values preserve literal order")
+
+added = put(ordered, "q", 4)
+assert(keys(added) == ["z", "a", "m", "q"], "put appends new key at end")
+assert(keys(put(ordered, "a", 20)) == ["z", "a", "m"], "put existing key keeps order")
+
+assert(contains(person, "name"), "map membership is by key")
+assert(not contains(person, "salary"), "map membership misses unknown key")
+
+team = {
+    lead: {name: "Ada", score: 99},
+    tags: ["math", "code"],
+    active: true
+}
+assert(team.lead.name == "Ada", "nested map dot access")
+assert(team["lead"]["score"] == 99, "nested map bracket access")
+assert(team.tags[1] == "code", "map value that is a list")
+assert(team == {lead: {name: "Ada", score: 99}, tags: ["math", "code"], active: true},
+       "nested map deep equality")
+
+# ---- 7. Strings ----
+assert("fire" + "fly" == "firefly", "string concat")
+assert("a" + "b" + "c" == "abc", "multiple string concat")
+assert(len("") == 0, "empty string length")
+assert(len("chronicle") == 9, "string length")
+
+word = "chronicle"
+assert(word[0] == "c", "string positive char index")
+assert(word[4] == "n", "string middle char index")
+assert(word[-1] == "e", "string negative char index")
+assert("a b"[1] == " ", "string index of a space")
+
+assert(slice("chronicle", 0, 5) == "chron", "string slice")
+assert(slice("chronicle", 5) == "icle", "string slice omitted end")
+assert(slice("chronicle", -4) == "icle", "string slice negative start")
+assert(slice("chronicle", 0, -5) == "chro", "string slice negative end")
+assert(reverse("abcde") == "edcba", "reverse string")
+
+assert(split("a,b,c", ",") == ["a", "b", "c"], "split with separator")
+assert(split("one two three") == ["one", "two", "three"], "split default space")
+assert(split("abc", "") == ["a", "b", "c"], "split empty separator gives chars")
+assert(split("a,,b", ",") == ["a", "", "b"], "split keeps empty fields")
+assert(split("none", ",") == ["none"], "split without match returns whole string")
+
+assert(join(["a", "b", "c"], "-") == "a-b-c", "join with separator")
+assert(join(["a", "b", "c"]) == "a, b, c", "join default separator")
+assert(join([1, 2, 3], "+") == "1+2+3", "join stringifies numbers")
+assert(join([], "-") == "", "join empty list")
+assert(join(["only"], "..") == "only", "join singleton ignores separator")
+
+assert(replace("banana", "a", "o") == "bonono", "replace changes every occurrence")
+assert(replace("abc", "z", "q") == "abc", "replace without match is identity")
+assert(replace("a-b-c", "-", "") == "abc", "replace with empty deletes matches")
+
+assert(upper("Ada") == "ADA", "upper")
+assert(lower("Ada") == "ada", "lower")
+assert(trim("   spaced   ") == "spaced", "trim spaces")
+assert(trim("\t tabs \n") == "tabs", "trim whitespace escapes")
+
+assert(starts_with("chronicle", "chro"), "starts_with positive")
+assert(not starts_with("chronicle", "icle"), "starts_with negative")
+assert(ends_with("chronicle", "icle"), "ends_with positive")
+assert(not ends_with("chronicle", "chro"), "ends_with negative")
+
+assert(ord("a") == 97, "ord lowercase")
+assert(ord("Z") == 90, "ord uppercase")
+assert(chr(97) == "a", "chr")
+assert(chr(ord("e")) == "e", "chr/ord roundtrip")
+
+assert("ab" * 3 == "ababab", "string repeat on the right")
+assert(3 * "ab" == "ababab", "string repeat on the left")
+assert("x" * 1 == "x", "repeat once")
+assert("ab" * 0 == "", "repeat zero times")
+
+assert(contains("chronicle", "ronic"), "string contains substring")
+assert(not contains("chronicle", "xyz"), "string misses substring")
+
+# ---- 8. Builders ----
+b = builder()
+assert(len(b) == 0, "empty builder length")
+assert(items(b) == [], "empty builder items")
+push(b, "first")
+push(b, "second")
+push(b, "third")
+assert(len(b) == 3, "builder length after pushes")
+assert(b[0] == "first", "builder positive index")
+assert(b[2] == "third", "builder last index")
+assert(b[-1] == "third", "builder negative index")
+assert(items(b) == ["first", "second", "third"], "items equals pushed sequence")
+
+snapshot = items(b)
+push(b, "fourth")
+assert(snapshot == ["first", "second", "third"], "items snapshot is an independent copy")
+assert(items(b) == ["first", "second", "third", "fourth"], "builder keeps growing")
+
+mixed_b = builder()
+push(mixed_b, 1)
+push(mixed_b, {k: "v"})
+assert(items(mixed_b) == [1, {k: "v"}], "builder holds mixed values")
+
+chained = push(builder(), "only")
+assert(items(chained) == ["only"], "push returns the builder")
+
+assert(contains(b, "second"), "contains works on a builder")
+assert(join(b, "|") == "first|second|third|fourth", "join accepts a builder")
+
+# ---- 9. Nested collections and copy-on-write ----
+grid = [[1, 2], [3, 4]]
+grid[0][1] = 99
+assert(grid == [[1, 99], [3, 4]], "nested list index assignment")
+assert(grid@1 == [[1, 2], [3, 4]], "nested assignment preserves prior revision")
+
+cube = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+cube[1][0][1] = 60
+assert(cube == [[[1, 2], [3, 4]], [[5, 60], [7, 8]]], "deep nested assignment")
+assert(cube@1 == [[[1, 2], [3, 4]], [[5, 6], [7, 8]]], "deep nested prior revision")
+
+accounts = [
+    {id: 1, balance: 10},
+    {id: 2, balance: 20}
+]
+accounts[0]["balance"] = 15
+assert(accounts[0].balance == 15, "list-of-maps nested assignment")
+assert(accounts[1].balance == 20, "sibling map stays untouched")
+assert((accounts@1)[0]["balance"] == 10, "list-of-maps prior revision intact")
+
+config = {db: {host: "localhost", port: 5432}, debug: false}
+config["db"]["port"] = 6543
+assert(config.db.port == 6543, "nested map assignment")
+assert(config.debug == false, "sibling key stays untouched")
+assert((config@1).db.port == 5432, "nested map prior revision intact")
+
+settings = {theme: "dark"}
+settings["theme"] = "light"
+settings["version"] = 2
+assert(settings == {theme: "light", version: 2}, "map overwrite then new key")
+assert(settings@1 == {theme: "light"}, "map revision after overwrite")
+assert(settings@2 == {theme: "dark"}, "original map revision intact")
+
+original = [1, 2, 3]
+extended = append(original, 4)
+extended[0] = 9
+assert(original == [1, 2, 3], "append source survives later edit of the copy")
+assert(extended == [9, 2, 3, 4], "edited copy carries the new value")
+
+base_map = {a: 1}
+copied = put(base_map, "b", 2)
+copied["a"] = 100
+assert(base_map == {a: 1}, "put source survives later edit of the copy")
+assert(copied == {a: 100, b: 2}, "edited put-copy is correct")
+
+# ---- 10. map / filter / reduce with named functions and lambdas ----
+func square(n) { return n * n }
+assert(map([1, 2, 3, 4], square) == [1, 4, 9, 16], "map with named function")
+assert(map([1, 2, 3], func(x) { return x + 10 }) == [11, 12, 13], "map with lambda")
+
+func even(n) { return n % 2 == 0 }
+assert(filter(range(10), even) == [0, 2, 4, 6, 8], "filter with named function")
+assert(filter([1, 2, 3, 4, 5, 6], func(x) { return x > 3 }) == [4, 5, 6],
+       "filter with lambda")
+
+func add_all(a, b) { return a + b }
+assert(reduce([1, 2, 3, 4, 5], add_all, 0) == 15, "reduce named with initial")
+assert(reduce([1, 2, 3, 4, 5], add_all) == 15, "reduce named without initial")
+assert(reduce([1, 2, 3, 4], func(a, b) { return a * b }, 1) == 24,
+       "reduce lambda product")
+assert(reduce([42], add_all) == 42, "reduce singleton without initial")
+assert(reduce([], add_all, 7) == 7, "reduce empty list with initial")
+
+users = [
+    {name: "Ada", age: 36, active: true},
+    {name: "Bob", age: 17, active: false},
+    {name: "Cleo", age: 41, active: true}
+]
+assert(map(users, func(u) { return u.name }) == ["Ada", "Bob", "Cleo"],
+       "map lambda over maps")
+
+func label(u) { return u.name + ":" + str(u.age) }
+assert(map(users, label) == ["Ada:36", "Bob:17", "Cleo:41"],
+       "map named function over maps")
+
+adults = filter(users, func(u) { return u.age >= 18 })
+assert(len(adults) == 2, "filter maps keeps two adults")
+assert(map(adults, func(u) { return u.name }) == ["Ada", "Cleo"],
+       "filtered maps have expected names")
+
+active_names = map(filter(users, func(u) { return u.active }),
+                   func(u) { return u.name })
+assert(active_names == ["Ada", "Cleo"], "filter then map composition on maps")
+
+age_sum = reduce(users, func(acc, u) { return acc + u.age }, 0)
+assert(age_sum == 94, "reduce over list of maps")
+
+nums = [1, 2, 3, 4, 5, 6]
+odd_tens = map(filter(nums, func(x) { return x % 2 == 1 }),
+               func(x) { return x * 10 })
+assert(odd_tens == [10, 30, 50], "filter numbers then map")
+
+assert(map([], square) == [], "map over empty list")
+assert(filter([], even) == [], "filter over empty list")
+
+echo "COLLECTIONS TESTS PASSED"

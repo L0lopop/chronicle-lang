@@ -1,0 +1,11 @@
+# g02_arithmetic.chron - numbers, operators and precedence.
+echo 2 + 3
+echo 10 - 4
+echo 6 * 7
+echo 20 / 4
+echo 17 % 5
+echo 7 / 2
+echo 2 + 3 * 4
+echo (2 + 3) * 4
+echo 2.5 + 1.5
+echo -5 + 8

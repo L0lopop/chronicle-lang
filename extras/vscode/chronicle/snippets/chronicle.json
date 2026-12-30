@@ -1,0 +1,95 @@
+{
+  "func": {
+    "prefix": "func",
+    "body": [
+      "func ${1:name}(${2:params}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Define a Chronicle function."
+  },
+  "if/else": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condition} {",
+      "\t$2",
+      "} else {",
+      "\t$3",
+      "}",
+      "$0"
+    ],
+    "description": "An if / else statement."
+  },
+  "while": {
+    "prefix": "while",
+    "body": [
+      "while ${1:condition} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "A while loop with break / continue."
+  },
+  "for-range": {
+    "prefix": [
+      "forr",
+      "for-range",
+      "for"
+    ],
+    "body": [
+      "for ${1:i} in range(${2:10}) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Iterate over a range of numbers."
+  },
+  "echo": {
+    "prefix": "echo",
+    "body": [
+      "echo ${1:value}"
+    ],
+    "description": "Print one or more values (comma separated)."
+  },
+  "time-demo": {
+    "prefix": [
+      "time-demo",
+      "timedemo",
+      "history"
+    ],
+    "body": [
+      "# Time travel: every assignment records a revision",
+      "x=1; x=2; x=3",
+      "echo x@1          # 2 (one revision ago)",
+      "echo history(x)   # [1, 2, 3]",
+      "rewind x by 1     # erase the latest revision",
+      "echo x            # 2"
+    ],
+    "description": "Revisions, the @ operator, history() and rewind."
+  },
+  "freeze-restore": {
+    "prefix": [
+      "freeze-restore",
+      "freezerestore",
+      "freeze"
+    ],
+    "body": [
+      "x = 1",
+      "moment = freeze()   # snapshot the whole global timeline",
+      "x = 999",
+      "echo x              # 999",
+      "restore(moment)     # roll global variables back to the snapshot",
+      "echo x              # 1"
+    ],
+    "description": "Snapshot the timeline with freeze() and roll back with restore()."
+  },
+  "builder": {
+    "prefix": "builder",
+    "body": [
+      "b = builder()",
+      "push(b, \"${1:a}\")",
+      "push(b, \"${2:b}\")",
+      "echo len(b)     # 2",
+      "echo items(b)   # snapshot as a normal list"
+    ],
+    "description": "Efficiently accumulate values with a mutable builder."
+  }
+}

@@ -1,0 +1,7 @@
+before: 1 100
+changed: 3 200
+[1, 2, 3]
+restored: 1 100
+[1]
+later: 25
+back: 5

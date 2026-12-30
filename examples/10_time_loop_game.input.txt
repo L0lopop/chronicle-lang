@@ -1,0 +1,11 @@
+help
+5
+r
+18
+history
+restore
+10
+16
+abc
+99
+13

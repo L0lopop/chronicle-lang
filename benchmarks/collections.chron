@@ -1,0 +1,42 @@
+# ===========================================================================
+# collections.chron - bulk collection pipeline benchmark.
+# Builds 20,000 numbers with a mutable builder (one chronicle revision),
+# snapshots them with items(), then runs map (square), filter (even squares),
+# reduce (sum and a modular checksum) and sort. Only lengths, aggregate
+# numbers and the first/last sorted element are printed; the huge lists are
+# never echoed.
+# ===========================================================================
+
+count = 20000
+modulus = 1000000007
+
+builder = builder()
+for n in range(1, count + 1) {
+    push(builder, n)
+}
+numbers = items(builder)
+
+squares = map(numbers, func(x) { return x * x })
+even_squares = filter(squares, func(x) { return x % 2 == 0 })
+even_sum = reduce(even_squares, func(a, x) { return a + x }, 0)
+
+ordered = sort(squares)
+checksum = reduce(ordered, func(a, x) { return (a + x) % modulus }, 0)
+
+echo "built_count", len(numbers)
+echo "squares_count", len(squares)
+echo "even_squares_count", len(even_squares)
+echo "sorted_count", len(ordered)
+echo "even_squares_sum", even_sum
+echo "sorted_checksum", checksum
+echo "sorted_first", ordered[0]
+echo "sorted_last", ordered[-1]
+
+assert(len(numbers) == count, "builder produced count numbers")
+assert(len(squares) == count, "map preserves length")
+assert(len(even_squares) == count / 2, "half of the squares are even")
+assert(len(ordered) == count, "sort preserves length")
+assert(ordered[0] == 1, "smallest square is 1")
+assert(ordered[-1] == count * count, "largest square is count^2")
+assert(even_sum == 1333533340000, "sum of even squares 2^2..20000^2")
+echo "COLLECTIONS OK"

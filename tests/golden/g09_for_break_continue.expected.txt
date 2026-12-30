@@ -1,0 +1,17 @@
+n 1
+n 2
+n 3
+n 4
+n 5
+a
+b
+c
+key x
+key y
+v 0
+v 1
+v 2
+v 4
+v 5
+v 6
+total 12

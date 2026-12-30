@@ -1,0 +1,63 @@
+# ===========================================================================
+# 06_control_flow.chron
+# if / else if / else, while, and for-in over range, list and string, with
+# break and continue - all in a small deterministic FizzBuzz Carnival.
+# ===========================================================================
+
+echo "=============================================="
+echo " Chronicle Control Flow: FizzBuzz Carnival"
+echo "=============================================="
+echo
+
+# Act 1: for-in over a range, a full if/else if/else chain, and continue.
+echo "Act 1: FizzBuzz for 1..16 (multiples of 7 are skipped with continue)"
+for n in range(1, 17) {
+    word = ""
+    if n % 7 == 0 {
+        echo "  " + str(n) + " -> lucky 7, skipped by continue"
+        continue
+    }
+    if n % 15 == 0 {
+        word = "FizzBuzz"
+    } else if n % 3 == 0 {
+        word = "Fizz"
+    } else if n % 5 == 0 {
+        word = "Buzz"
+    } else {
+        word = str(n)
+    }
+    echo "  " + str(n) + " -> " + word
+}
+
+# Act 2: a while loop with break.
+echo
+echo "Act 2: while + break - double a seed until it passes 100"
+power = 1
+doublings = 0
+while true {
+    power = power * 2
+    doublings = doublings + 1
+    if power > 100 {
+        break
+    }
+}
+echo "  Doubled", doublings, "time(s) to reach", power
+
+# Act 3: for-in over a list and over a string.
+echo
+echo "Act 3: for-in over a list of prizes and a cheer string"
+prizes = ["gold coin", "silver ring", "ruby crown"]
+for prize in prizes {
+    echo "  prize ->", prize
+}
+
+cheer = "FIZZ!"
+for letter in cheer {
+    echo "  letter ->", letter
+}
+
+assert(power == 128)
+assert(doublings == 7)
+assert(len(prizes) == 3)
+echo
+echo "Carnival complete: if/else, while, for-in, break and continue all ran."

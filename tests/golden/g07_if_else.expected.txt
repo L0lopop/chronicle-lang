@@ -1,0 +1,9 @@
+grade B
+cold
+even
+adult
+yes
+true
+true
+true
+false

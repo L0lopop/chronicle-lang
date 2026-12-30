@@ -1,0 +1,37 @@
+# ===========================================================================
+# b_loops.chron - nested-loop modular arithmetic benchmark.
+#
+# A 400 x 400 nested loop (160,000 inner iterations). Every iteration
+# updates a serial recurrence (mix), folds a squared term and a modular
+# residue into a checksum, and bumps the iteration counter. Only the
+# final iteration count and checksum are printed. The exact checksum is
+# asserted so a compiler that changes arithmetic or loop count is caught.
+# ===========================================================================
+
+rows = 400
+cols = 400
+modulus = 1000000007
+
+checksum = 0
+iterations = 0
+mix = 7
+
+for r in range(rows) {
+    for c in range(cols) {
+        rc = r * c
+        mix = (mix * 31 + rc + c + 7) % modulus
+        term = r * 131 + c * 17 + (rc % 97)
+        square = term * term
+        checksum = (checksum + square + (mix % 100003) + rc) % modulus
+        iterations += 1
+    }
+}
+
+echo "iterations", iterations
+echo "checksum", checksum
+
+assert(iterations == rows * cols, "loop must run exactly rows*cols times")
+assert(iterations == 160000, "400*400 = 160000 inner iterations")
+assert(mix == 902462967, "serial recurrence ends at a known value")
+assert(checksum == 827899361, "modular checksum has a known stable value")
+echo "BENCH OK loops"

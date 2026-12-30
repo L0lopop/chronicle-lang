@@ -1,0 +1,263 @@
+{
+  "scopeName": "source.chronicle",
+  "name": "Chronicle",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#function-declarations" },
+    { "include": "#map-keys" },
+    { "include": "#keywords" },
+    { "include": "#constants" },
+    { "include": "#builtins" },
+    { "include": "#function-calls" },
+    { "include": "#member-access" },
+    { "include": "#temporal" },
+    { "include": "#operators" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.chronicle",
+          "match": "#.*$"
+        },
+        {
+          "name": "comment.line.double-slash.chronicle",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.chronicle",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.chronicle",
+          "begin": "\"\"\"",
+          "end": "\"\"\""
+        },
+        {
+          "name": "string.quoted.triple.chronicle",
+          "begin": "'''",
+          "end": "'''"
+        },
+        {
+          "name": "string.quoted.double.chronicle",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.chronicle",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.chronicle",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.chronicle",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.chronicle",
+          "match": "\\b\\d+\\.\\d+\\b"
+        },
+        {
+          "name": "constant.numeric.integer.chronicle",
+          "match": "\\b\\d+\\b"
+        }
+      ]
+    },
+    "function-declarations": {
+      "patterns": [
+        {
+          "match": "\\b(func)[ \\t]+([A-Za-z_]\\w*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.func.chronicle"
+            },
+            "2": {
+              "name": "entity.name.function.chronicle"
+            }
+          }
+        }
+      ]
+    },
+    "map-keys": {
+      "patterns": [
+        {
+          "match": "\\b([A-Za-z_]\\w*)([ \\t]*:)",
+          "captures": {
+            "1": {
+              "name": "variable.other.property.chronicle"
+            },
+            "2": {
+              "name": "punctuation.separator.key-value.chronicle"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.chronicle",
+          "match": "\\b(if|else|while|for|in|return|break|continue|func)\\b"
+        },
+        {
+          "name": "keyword.other.chronicle",
+          "match": "\\b(echo|rewind|by)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.chronicle",
+          "match": "\\b(and|or|not)\\b"
+        },
+        {
+          "name": "keyword.other.temporal.chronicle",
+          "match": "\\bago\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.chronicle",
+          "match": "\\b(true|false)\\b"
+        },
+        {
+          "name": "constant.language.null.chronicle",
+          "match": "\\bnull\\b"
+        },
+        {
+          "name": "variable.language.arguments.chronicle",
+          "match": "\\barguments\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.chronicle",
+          "match": "\\b(history|freeze|restore|builder|push|items|len|range|append|prepend|concat|slice|reverse|sort|contains|put|keys|values|get|join|split|replace|upper|lower|trim|starts_with|ends_with|ord|chr|str|num|type|abs|floor|ceil|round|sqrt|pow|min|max|map|filter|reduce|assert|input|read_file|write_file)\\b"
+        }
+      ]
+    },
+    "function-calls": {
+      "patterns": [
+        {
+          "match": "\\b([A-Za-z_]\\w*)[ \\t]*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.chronicle"
+            }
+          }
+        }
+      ]
+    },
+    "member-access": {
+      "patterns": [
+        {
+          "match": "(\\.)([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.chronicle"
+            },
+            "2": {
+              "name": "variable.other.property.chronicle"
+            }
+          }
+        }
+      ]
+    },
+    "temporal": {
+      "patterns": [
+        {
+          "name": "keyword.operator.temporal.chronicle",
+          "match": "@"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.comparison.chronicle",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.logical.symbol.chronicle",
+          "match": "&&|\\|\\|"
+        },
+        {
+          "name": "keyword.operator.assignment.compound.chronicle",
+          "match": "\\+=|-=|\\*=|/="
+        },
+        {
+          "name": "keyword.operator.assignment.chronicle",
+          "match": "=(?!=)"
+        },
+        {
+          "name": "keyword.operator.arithmetic.chronicle",
+          "match": "[+\\-*/%]"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.section.block.begin.chronicle",
+          "match": "\\{"
+        },
+        {
+          "name": "punctuation.section.block.end.chronicle",
+          "match": "\\}"
+        },
+        {
+          "name": "punctuation.section.parens.begin.chronicle",
+          "match": "\\("
+        },
+        {
+          "name": "punctuation.section.parens.end.chronicle",
+          "match": "\\)"
+        },
+        {
+          "name": "punctuation.section.brackets.begin.chronicle",
+          "match": "\\["
+        },
+        {
+          "name": "punctuation.section.brackets.end.chronicle",
+          "match": "\\]"
+        },
+        {
+          "name": "punctuation.separator.comma.chronicle",
+          "match": ","
+        },
+        {
+          "name": "punctuation.terminator.statement.chronicle",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.separator.key-value.chronicle",
+          "match": ":"
+        },
+        {
+          "name": "punctuation.accessor.chronicle",
+          "match": "\\."
+        }
+      ]
+    }
+  }
+}

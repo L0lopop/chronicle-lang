@@ -1,0 +1,148 @@
+# ===========================================================================
+# THE CHRONOMANCER'S LOCK
+# A time-loop guessing game for Chronicle: guess the number 1-20 before your
+# guesses run out. 'r' rewinds your last guess; 'restore' rolls back to the
+# opening checkpoint. Time itself is the game mechanic.
+# ===========================================================================
+
+# ---- helpers ---------------------------------------------------------------
+func is_whole_number(s) {
+    if len(s) == 0 { return false }
+    for ch in s {
+        if ch < "0" or ch > "9" { return false }
+    }
+    return true
+}
+
+func print_help() {
+    echo "Commands:"
+    echo "  <1-20>   make a guess"
+    echo "  r        rewind and erase your last guess (costs 1 charge)"
+    echo "  restore  restore the opening checkpoint (full reset)"
+    echo "  history  show the guesses recorded in this loop"
+    echo "  help     show this help"
+    echo "  q        quit the loop"
+}
+
+# ---- game state (global so restore() can roll it all back) -----------------
+secret = 13
+attempts = 8
+charges = 3
+guesses = []
+last_guess = 0
+lost = false
+won = false
+quit_now = false
+
+# The clock builder is not chronicled, so its count survives restore() and caps inputs at 30.
+clock = builder()
+# Checkpoint moments live in a builder too, so the opening moment survives every restore().
+checkpoints = builder()
+push(checkpoints, freeze())
+
+echo "============================================================"
+echo "  THE CHRONOMANCER'S LOCK"
+echo "============================================================"
+echo "The vault door carries a number lock: a whole number from 1 to 20."
+echo "You have 8 guesses and a chrono-device that can undo mistakes."
+print_help()
+echo "Tip: 'r' rewinds one guess; 'restore' returns to the start."
+echo "An empty line or end of input quits the game."
+echo "============================================================"
+
+while not quit_now and not won and len(clock) < 30 {
+    push(clock, 1)
+    echo ""
+    echo "-- move " + str(len(clock)) + " | guesses left " + str(attempts) + " | rewind charges " + str(charges) + " --"
+    raw = input("chronolock> ")
+    echo raw
+    cmd = trim(lower(raw))
+
+    if raw == "" {
+        echo "No more input arrives. The timeline goes quiet and the loop releases you."
+        quit_now = true
+
+    } else if cmd == "q" or cmd == "quit" or cmd == "exit" {
+        echo "You turn away from the lock. The loop spins on without you."
+        quit_now = true
+
+    } else if cmd == "help" or cmd == "h" or cmd == "?" {
+        print_help()
+
+    } else if cmd == "history" or cmd == "log" {
+        if len(guesses) == 0 {
+            echo "No guesses have been recorded in this loop yet."
+        } else {
+            echo "Guesses this loop: " + join(guesses, ", ")
+            echo "The guess chronicle holds " + str(len(history(guesses))) + " revision(s)."
+            echo "One revision ago the guess list was: " + str(guesses@1)
+        }
+
+    } else if cmd == "r" or cmd == "rewind" {
+        if len(guesses) == 0 {
+            echo "The timeline is clean: there is no guess to rewind yet."
+        } else if charges <= 0 {
+            echo "No rewind charges remain. Use restore, or press on carefully."
+        } else {
+            rewind guesses by 1
+            rewind attempts by 1
+            rewind last_guess by 1
+            charges = charges - 1
+            if attempts > 0 { lost = false }
+            echo "Time folds backward. Your last guess is erased."
+            echo "Guesses now: [" + join(guesses, ", ") + "] | guesses left: " + str(attempts) + " | charges: " + str(charges)
+        }
+
+    } else if cmd == "restore" or cmd == "reset" or cmd == "checkpoint" {
+        restore(checkpoints[0])
+        echo "A cold flash of chrono-energy: the opening checkpoint is restored."
+        echo "The lock is reset to 8 guesses and 3 rewind charges."
+
+    } else if cmd == "" {
+        echo "Please type a whole number from 1 to 20, or a command such as 'help'."
+
+    } else if lost {
+        echo "This loop is sealed at zero guesses. Type restore to restart it, or q to quit."
+
+    } else if not is_whole_number(cmd) {
+        echo "'" + cmd + "' is not a whole number from 1 to 20. The lock ignores it."
+
+    } else {
+        n = num(cmd)
+        if n < 1 or n > 20 {
+            echo "The dial only accepts numbers between 1 and 20."
+        } else {
+            last_guess = n
+            guesses = append(guesses, n)
+            attempts = attempts - 1
+            if n == secret {
+                won = true
+                echo "CLICK... CLICK... The lock opens! The time loop shatters into light."
+                echo "You escaped on guess " + str(len(guesses)) + " of this loop."
+            } else if n < secret {
+                echo "The lock glows COLD. " + str(n) + " is too LOW."
+            } else {
+                echo "The lock glows HOT. " + str(n) + " is too HIGH."
+            }
+            if not won and attempts <= 0 {
+                lost = true
+                echo "The mechanism seals: no guesses remain in this loop."
+                echo "Type restore to rewind to the checkpoint, or q to accept the loop."
+            }
+        }
+    }
+}
+
+echo ""
+if won {
+    echo "==================== VICTORY ===================="
+    echo "You beat the Chronomancer's Lock. Guesses: " + join(guesses, ", ")
+} else {
+    echo "================= THE LOOP CLOSES ================="
+    if len(clock) >= 30 {
+        echo "The 30-move safety cap was reached; the vault forced the loop to end."
+    }
+    echo "You did not escape this time. The secret number was " + str(secret) + "."
+}
+echo "Total moves processed across all loops: " + str(len(clock))
+echo "Thank you for playing THE CHRONOMANCER'S LOCK."

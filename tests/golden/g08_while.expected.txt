@@ -1,0 +1,10 @@
+1
+2
+3
+4
+5
+sum 1..10 = 55
+tick 3
+tick 2
+tick 1
+liftoff

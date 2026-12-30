@@ -1,0 +1,102 @@
+# ===========================================================================
+# 12_text_stats.chron
+# A multi-line paragraph lives in a triple-quoted string. We count characters,
+# words (split on spaces with empty tokens filtered out) and lines, build a
+# word-frequency map, then list the top five words with "#" histograms.
+# Every result is deterministic and built only from string/map/list built-ins.
+# ===========================================================================
+
+echo "=============================================="
+echo "        CHRONICLE TEXT STATISTICS"
+echo "=============================================="
+
+paragraph = """The river runs slow under the old stone bridge.
+The town keeps the river in its songs and its stories.
+Every morning the river gives the town clear water.
+At night the river carries the lights of the town.
+The river remembers every boat and every song."""
+
+echo
+echo "PARAGRAPH"
+echo "----------------------------------------------"
+echo paragraph
+echo "----------------------------------------------"
+
+# Character and line counts come straight from the raw paragraph.
+char_count = len(paragraph)
+line_count = len(split(paragraph, "\n"))
+
+# Normalize to lower case, turn line breaks into spaces, strip punctuation,
+# then split on spaces and drop every empty token.
+normalized = lower(paragraph)
+normalized = replace(normalized, "\n", " ")
+for mark in [".", ",", ";", ":", "!", "?", "\"", "(", ")"] {
+  normalized = replace(normalized, mark, "")
+}
+tokens = split(normalized, " ")
+words = filter(tokens, func(w) { return w != "" })
+word_count = len(words)
+
+# Build the frequency map with map index assignment (copy-on-write).
+freq = {}
+for word in words {
+  if contains(freq, word) {
+    freq[word] = freq[word] + 1
+  } else {
+    freq[word] = 1
+  }
+}
+distinct = len(keys(freq))
+
+echo
+echo "COUNTS"
+echo "  Characters: " + str(char_count)
+echo "  Words:      " + str(word_count)
+echo "  Lines:      " + str(line_count)
+echo "  Distinct:   " + str(distinct)
+assert(char_count == 252, "252 characters including newlines")
+assert(line_count == 5, "five physical lines")
+assert(word_count == 47, "47 space-separated words")
+assert(distinct == 28, "28 distinct words")
+
+echo
+echo "FREQUENCY MAP (insertion order)"
+echo "  " + str(freq)
+
+# Repeated maximum selection for the top five. Ties keep the word that
+# appeared first, because the comparison uses a strict greater-than.
+top_words = []
+used = {}
+while len(top_words) < 5 {
+  best = null
+  for word in keys(freq) {
+    if not contains(used, word) {
+      if best == null {
+        best = word
+      } else if freq[word] > freq[best] {
+        best = word
+      }
+    }
+  }
+  if best == null { break }
+  top_words = append(top_words, best)
+  used[best] = true
+}
+
+echo
+echo "TOP 5 WORDS (bar length equals frequency)"
+rank = 1
+for word in top_words {
+  count = freq[word]
+  bar = "#" * count
+  echo "  " + str(rank) + ". " + word + " (" + str(count) + ") " + bar
+  rank = rank + 1
+}
+echo "  Joined with join(): " + join(top_words, ", ")
+
+assert(top_words == ["the", "river", "town", "every", "its"], "top five order")
+assert(freq["the"] == 10 and freq["river"] == 5, "top frequencies")
+assert(freq["town"] == 3 and freq["every"] == 3 and freq["its"] == 2, "tie order")
+
+echo
+echo "Text statistics complete."

@@ -1,0 +1,16 @@
+# ===========================================================================
+# fib.chron - naive recursive Fibonacci benchmark.
+#
+# fib(n) uses the textbook double recursion with no memoization, so fib(25)
+# performs roughly 243,000 function calls. The single echo below must print
+# 75025 (the 25th Fibonacci number).
+# ===========================================================================
+
+func fib(n) {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+echo fib(25)

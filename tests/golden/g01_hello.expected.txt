@@ -1,0 +1,5 @@
+Hello, Chronicle!
+Welcome to the time-aware language.
+numbers: 1 2 3
+
+goodbye

@@ -1,0 +1,37 @@
+# ===========================================================================
+# 04_fibonacci.chron
+# Recursion and iteration: define fib(n) recursively, then use a `for` loop
+# over range(...) to print the first twelve Fibonacci numbers with labels.
+# ===========================================================================
+
+# Textbook recurrence: fib(0) = 0, fib(1) = 1, fib(n) = fib(n-1) + fib(n-2).
+func fib(n) {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+echo "=============================================="
+echo " Chronicle: Fibonacci by recursion and loop"
+echo "=============================================="
+echo "Seeds: fib(0) = 0 and fib(1) = 1"
+echo
+
+# The first twelve conventional values are fib(1)..fib(12):
+# 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144.
+echo "First 12 Fibonacci numbers:"
+for i in range(1, 13) {
+    echo "  fib(" + str(i) + ") = " + str(fib(i))
+}
+
+echo
+echo "Quick checkpoints:"
+echo "  fib(10) = " + str(fib(10)) + "     fib(12) = " + str(fib(12))
+
+assert(fib(0) == 0)
+assert(fib(1) == 1)
+assert(fib(10) == 55)
+assert(fib(11) == 89)
+assert(fib(12) == 144)
+echo "Checks passed: recursion matches the known Fibonacci values."

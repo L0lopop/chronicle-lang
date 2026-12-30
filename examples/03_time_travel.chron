@@ -1,0 +1,49 @@
+# ===========================================================================
+# 03 - Time Travel: Chronicles, Rewind, Freeze and Restore
+#
+# The flagship feature. Every assignment to x appends a value to x's chronicle
+# instead of overwriting the past. We read old revisions with @ and ago, view
+# the whole history, erase revisions with rewind, and finally freeze the whole
+# global timeline and restore it after a reckless jump into the future.
+# ===========================================================================
+
+# x is the traveler's current year. Each assignment records a new revision.
+x = 1900
+x = 1950
+x = 2000
+
+# The present is x@0; x@1 is one revision back and x@2 is two back.
+# The words "x ago n" are an alias for the same lookup.
+echo "x@0 (present):", x@0
+echo "x@1:", x@1
+echo "x@2:", x@2
+echo "x ago 1:", x ago 1
+echo "x ago 2:", x ago 2
+echo "history(x):", history(x)
+
+# Rewind erases the latest revision(s); the chronicle shrinks.
+rewind x by 1
+echo "after 'rewind x by 1', x:", x
+echo "history(x):", history(x)
+
+# Freeze saves a snapshot of the ENTIRE global timeline (every variable).
+location = "lab"
+checkpoint = freeze()
+echo "checkpoint:", checkpoint, "| type:", type(checkpoint)
+
+# A reckless jump changes both the year and the location...
+x = 3000
+location = "distant future"
+echo "after the jump, x:", x
+echo "after the jump, location:", location
+echo "history(x):", history(x)
+
+# ...but restore rolls every global variable back to the frozen moment.
+# (The checkpoint name itself is not needed after the restore.)
+restore(checkpoint)
+echo "after restore, x:", x
+echo "after restore, location:", location
+echo "history(x):", history(x)
+
+echo
+echo "The past is never lost in Chronicle. Thanks for traveling through time!"

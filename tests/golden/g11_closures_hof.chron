@@ -1,0 +1,28 @@
+# g11_closures_hof.chron - closures, lambdas and higher-order list functions.
+func make_adder(base) {
+  return func(x) { return x + base }
+}
+add10 = make_adder(10)
+echo add10(5)
+echo add10(32)
+
+func counter(start) {
+  count = start
+  return func() {
+    count += 1
+    return count
+  }
+}
+next = counter(0)
+echo next()
+echo next()
+echo next()
+
+nums = [1, 2, 3, 4, 5]
+doubled = map(nums, func(x) { return x * 2 })
+echo doubled
+evens = filter(nums, func(x) { return x % 2 == 0 })
+echo evens
+sum = reduce(nums, func(a, b) { return a + b }, 0)
+echo sum
+echo map(["a", "b"], func(s) { return upper(s) })

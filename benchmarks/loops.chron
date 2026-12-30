@@ -1,0 +1,32 @@
+# ===========================================================================
+# loops.chron - tight arithmetic loop benchmark.
+# Runs ~60,000 iterations of a while loop. Each iteration computes a square
+# and a cube, updates a running accumulator and folds a modular checksum.
+# Only the final count, accumulator and checksum are printed (never the
+# intermediate values), so output stays tiny while the CPU work is real.
+# ===========================================================================
+
+iterations = 60000
+modulus = 1000000007
+
+i = 0
+acc = 0
+checksum = 0
+
+while i < iterations {
+    square = i * i
+    cube = square * i
+    acc += i + (i % 7)
+    checksum = (checksum + square + (cube % 997)) % modulus
+    i += 1
+}
+
+echo "iterations", iterations
+echo "final_i", i
+echo "acc", acc
+echo "checksum", checksum
+
+assert(i == iterations, "loop must execute exactly iterations times")
+assert(acc > 0, "accumulator must grow")
+assert(checksum >= 0, "checksum stays in modular range")
+echo "LOOPS OK"

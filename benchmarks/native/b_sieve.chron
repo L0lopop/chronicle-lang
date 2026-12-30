@@ -1,0 +1,55 @@
+# ===========================================================================
+# b_sieve.chron - Eratosthenes prime sieve benchmark.
+#
+# Sieves 0..400 with a list of 401 booleans. The list is deliberately
+# small: every index assignment copies the list (copy-on-write) and keeps
+# the old revision in history, so a large N would turn into quadratic
+# copying. At N=400 there are only a few hundred copies, while the program
+# still exercises builder() initialization, repeated index assignment,
+# nested while loops and a final scan. Prints the prime count and the
+# largest prime found (78 and 397).
+# ===========================================================================
+
+limit = 400
+
+seed = builder()
+for i in range(limit + 1) {
+    push(seed, true)
+}
+prime = items(seed)
+
+prime[0] = false
+prime[1] = false
+
+p = 2
+while p * p <= limit {
+    if prime[p] {
+        m = p * p
+        while m <= limit {
+            prime[m] = false
+            m += p
+        }
+    }
+    p += 1
+}
+
+prime_count = 0
+largest_prime = 0
+for i in range(2, limit + 1) {
+    if prime[i] {
+        prime_count += 1
+        largest_prime = i
+    }
+}
+
+echo "prime_count", prime_count
+echo "largest_prime", largest_prime
+
+assert(limit == 400, "sieve limit is fixed at 400")
+assert(len(prime) == limit + 1, "one flag per integer in 0..limit")
+assert(prime_count == 78, "there are exactly 78 primes <= 400")
+assert(largest_prime == 397, "the largest prime <= 400 is 397")
+assert(prime[2] == true, "2 is prime")
+assert(prime[397] == true, "397 is prime")
+assert(prime[400] == false, "400 is composite")
+echo "BENCH OK sieve"

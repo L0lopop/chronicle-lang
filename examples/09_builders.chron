@@ -1,0 +1,68 @@
+# ===========================================================================
+# 09_builders.chron
+# Builders accumulate values efficiently without chronicling every push.
+# Build a numeric list and a joined string with builder/push/items, exercise
+# len and indexing, then contrast with repeated append, which records one
+# history revision per assignment.
+# ===========================================================================
+
+echo "=============================================="
+echo "          BUILDERS: FAST ACCUMULATION"
+echo "=============================================="
+
+# --- build a list of squares ------------------------------------------------
+squares_builder = builder()
+for n in range(1, 6) {
+  push(squares_builder, n * n)
+}
+
+squares = items(squares_builder)
+echo "Squares:", squares
+echo "len(builder):", len(squares_builder), " len(list):", len(squares)
+echo "First:", squares_builder[0], " Last:", squares_builder[-1]
+echo "squares[2]:", squares[2]
+assert(squares == [1, 4, 9, 16, 25], "squares list")
+
+# items() is a snapshot: a later push does not change a snapshot taken earlier.
+snapshot = items(squares_builder)
+push(squares_builder, 36)
+echo "After one more push:", items(squares_builder)
+echo "Earlier snapshot stays:", snapshot
+assert(len(squares_builder) == 6, "builder grew")
+assert(len(snapshot) == 5, "snapshot is fixed")
+
+# --- build a joined string from words ---------------------------------------
+words_builder = builder()
+for word in ["Builders", "keep", "history", "small"] {
+  push(words_builder, word)
+}
+
+sentence = join(items(words_builder), " ")
+echo "Sentence:", sentence
+echo "Word count:", len(words_builder), " Third word:", words_builder[2]
+assert(sentence == "Builders keep history small", "joined sentence")
+
+# --- contrast: repeated append records every intermediate list --------------
+echo
+echo "=============================================="
+echo "  CONTRAST: REPEATED append IS CHRONICLED"
+echo "=============================================="
+
+numbers = []
+for n in range(1, 6) {
+  numbers = append(numbers, n)
+}
+
+echo "Final list:", numbers
+echo "Revisions recorded:", len(history(numbers))
+echo "numbers@1 (one step back):", numbers@1
+echo "numbers@5 (oldest, empty):", numbers@5
+assert(len(history(numbers)) == 6, "initial empty list plus five appends")
+assert(numbers@1 == [1, 2, 3, 4], "previous revision")
+assert(numbers@5 == [], "oldest revision is the empty list")
+
+# The builder variable itself is assigned once; push mutates it in place and
+# adds no revisions, so its chronicle stays at length one.
+echo "Builder variable revisions:", len(history(squares_builder))
+assert(len(history(squares_builder)) == 1, "pushes are not chronicled")
+echo "Done: builders keep accumulation out of the timeline."

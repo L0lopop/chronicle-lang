@@ -1,0 +1,21 @@
+# time.chron -- chronicle / temporal / rewind selftest for the native compiler.
+
+x = 1
+x = 2
+x = 3
+
+echo "x@0 =", x@0
+echo "x@1 =", x@1
+echo "x@2 =", x@2
+echo "x ago 1 =", x ago 1
+echo "history(x) =", history(x)
+
+rewind x by 1
+echo "after rewind x =", x
+echo "history(x) =", history(x)
+
+assert(x == 2)
+assert(x@0 == 2)
+assert(x@1 == 1)
+assert(history(x) == [1, 2])
+echo "TIME SELFTEST OK"

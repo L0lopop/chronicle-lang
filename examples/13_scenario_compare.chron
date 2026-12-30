@@ -1,0 +1,96 @@
+# ===========================================================================
+# 13_scenario_compare.chron
+# Deterministic what-if simulation with the time features front and center.
+# A fixed principal earns a fixed rate for 12 steps. Scenario A runs first;
+# then freeze() saves the timeline. The rate is changed for scenario B; after
+# restore(), A's balance chronicle, table and rate are proven intact. Money is
+# kept in integer cents with exact rounding, so no float noise appears.
+# ===========================================================================
+
+echo "=============================================="
+echo "   SCENARIO COMPARE: 12-STEP GROWTH MODEL"
+echo "=============================================="
+
+principal = 100000   # 100000 cents == $1,000.00
+steps = 12
+
+# Round half up: interest is round(cents * rate / 100), computed with an
+# integer remainder so binary-float noise never reaches the printed table.
+func accrue(cents, rate_percent) {
+  scaled = cents * rate_percent
+  interest = floor(scaled / 100)
+  if (scaled % 100) * 2 >= 100 {
+    interest = interest + 1
+  }
+  return cents + interest
+}
+
+# Render integer cents with a fixed two-digit fraction: 100005 -> $1000.05.
+func money(cents) {
+  whole = floor(cents / 100)
+  fraction = cents - whole * 100
+  fraction_text = str(fraction)
+  if fraction < 10 { fraction_text = "0" + fraction_text }
+  return "$" + str(whole) + "." + fraction_text
+}
+
+func print_table(caption, table) {
+  echo caption
+  echo "  step    balance"
+  i = 0
+  while i < len(table) {
+    label = str(i)
+    if i < 10 { label = " " + label }
+    echo "  " + label + "      " + money(table[i])
+    i = i + 1
+  }
+}
+
+# ---- Scenario A: 5% per step -----------------------------------------------
+rate = 5
+balance = principal
+table_a = [balance]
+for step in range(1, steps + 1) {
+  balance = accrue(balance, rate)
+  table_a = append(table_a, balance)
+}
+print_table("Scenario A - rate " + str(rate) + "% per step", table_a)
+echo "  Final balance: " + money(balance)
+assert(table_a[steps] == 179588, "A final balance in cents")
+
+# Freeze the whole global timeline after scenario A has completed.
+checkpoint = freeze()
+
+# ---- Scenario B: 12% per step from the same principal ----------------------
+rate = 12
+balance = principal
+table_b = [balance]
+for step in range(1, steps + 1) {
+  balance = accrue(balance, rate)
+  table_b = append(table_b, balance)
+}
+print_table("Scenario B - rate " + str(rate) + "% per step", table_b)
+echo "  Final balance: " + money(balance)
+assert(table_b[steps] == 389598, "B final balance in cents")
+
+# ---- Roll the entire global timeline back to the checkpoint ---------------
+restore(checkpoint)
+
+echo
+echo "=============================================="
+echo "  AFTER restore(): SCENARIO A IS INTACT"
+echo "=============================================="
+echo "  Restored rate: " + str(rate) + "% (the 12% experiment is erased)"
+echo "  Restored balance: " + money(balance)
+echo "  table_a rows: " + str(len(table_a))
+balance_history = history(balance)
+assert(rate == 5, "rate rolled back to A")
+assert(balance == table_a[steps], "balance matches the A table")
+assert(len(balance_history) == steps + 1, "balance has one revision per step")
+assert(balance_history == table_a, "full balance chronicle equals the A table")
+assert(history(rate) == [5], "the B revision of rate was erased")
+
+echo "  A balance chronicle:"
+echo "    " + join(map(balance_history, money), " -> ")
+echo
+echo "The checkpoint preserved scenario A exactly. Comparison complete."

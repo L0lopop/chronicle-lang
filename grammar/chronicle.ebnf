@@ -1,0 +1,423 @@
+(* ============================================================================
+   Chronicle  (source files use the .chron extension)  —  formal EBNF grammar
+
+   This grammar describes the Chronicle language implemented by:
+       src/lexer.rs            (tokens, keywords, lexical rules)
+       src/parser.rs           (recursive-descent grammar + precedence)
+       src/ast.rs              (the AST each production builds)
+       src/interp.rs           (semantics / tree-walking evaluation)
+   and by the self-hosted implementation selfhost/chronicle.chron.
+
+   NOTATION (ISO-style EBNF)
+       A = B ;            defines production A as B
+       B | C              ordered alternation (the parser is predictive: the
+                          first alternative whose FIRST token matches wins)
+       [ B ]              zero or one occurrence of B
+       { B }              zero or more occurrences of B
+       ( B | C )          grouping
+       "text"             case-sensitive terminal symbol / keyword
+       NAME               lexical token or another production
+       ? prose ?          character-class / context-sensitive restriction
+
+   The syntactic productions below deliberately mirror parser.py method for
+   method, including its one duplicated prefix rule (`not`/`!`), so that no
+   accepted construct or precedence level is lost.  See the NOTES attached to
+   `logic_not`, `unary`, `postfix` and `map_entry` for the ambiguities that the
+   implementation resolves with lookahead / greedy parsing / context.
+
+   GLOBAL LAYOUT RULES
+   * Newlines are ORDINARY WHITESPACE (the lexer skips space, tab, CR and LF).
+     There is NO automatic semicolon insertion: statement boundaries are given
+     by the grammar and by optional ";" tokens.
+   * ";" is OPTIONAL between/after statements.  A run of semicolons is accepted;
+     each lone ";" is represented below as `empty_statement` (it produces no AST
+     node — the parser simply skips it).
+   * The ONE line-sensitive rule: the optional value of `return` and the optional
+     argument list of `echo` are parsed only when their FIRST token is on the
+     SAME source line as the keyword.  See those productions for details.
+   * Every block / function / if / while / for body is an explicit "{" ... "}"
+     block; there are no brace-less single-statement bodies.  This removes the
+     classic "dangling else" ambiguity.
+   ============================================================================ *)
+
+
+(* ----------------------------------------------------------------------------
+   1. PROGRAM, STATEMENTS AND BLOCKS
+   ---------------------------------------------------------------------------- *)
+
+program = { statement } ;
+
+(* The eleven semantic statement forms from the spec/parser, plus a lone ";"
+   treated as an empty statement.  Dispatch order in parser.statement():
+   FUNC, IF, WHILE, FOR, RETURN, BREAK, CONTINUE, ECHO, REWIND, "{", else expr. *)
+statement =
+      empty_statement
+    | func_decl
+    | if_stmt
+    | while_stmt
+    | for_stmt
+    | return_stmt
+    | break_stmt
+    | continue_stmt
+    | echo_stmt
+    | rewind_stmt
+    | block
+    | expression_statement
+    ;
+
+(* A standalone semicolon (also models the optional ";" separators/terminators
+   around real statements, since every ";" is skipped by the program/block loop). *)
+empty_statement = ";" ;
+
+block = "{" { statement } "}" ;
+(* The block loop skips leading ";" and consumes one ";" after each statement;
+   modelling every ";" as an `empty_statement` accepts exactly the same strings.
+   NOTE: no ";" or other token may sit between an if-body's closing "}" and a
+   following "else" — the parser matches ELSE immediately after the block.
+   A newline is harmless because it is only whitespace. *)
+
+
+(* ---- functions ------------------------------------------------------------ *)
+
+func_decl = "func" IDENT parameter_list block ;
+
+(* Parameter names are plain identifiers.  Unlike call arguments, list items,
+   map entries and echo values, the parameter list does NOT allow a trailing
+   comma:  func f(a,) { }  is a parse error (the parser expects IDENT after
+   every comma). *)
+parameter_list = "(" [ IDENT { "," IDENT } ] ")" ;
+
+
+(* ---- conditionals and loops ---------------------------------------------- *)
+
+if_stmt = "if" expression block
+          { "else" "if" expression block }
+          [ "else" block ] ;
+(* `else if` is recognized by matching ELSE then IF and is stored as one flat
+   extra branch (condition + block), not as a nested If inside the else body.
+   The final `else` (without IF) must be last and has exactly one block. *)
+
+while_stmt = "while" expression block ;
+
+for_stmt = "for" IDENT "in" expression block ;
+(* The loop variable is a single IDENT (no destructuring); the iterable is a
+   full general `expression`. *)
+
+
+(* ---- simple statements ---------------------------------------------------- *)
+
+return_stmt = "return" [ expression ] ;
+(* SAME-LINE RULE: the parser advances RETURN, then parses an expression only if
+   the next token's line equals the RETURN keyword's line AND the next token is
+   not "}", EOF or ";".  Otherwise this is a bare `return` (value null).
+   Once the expression's first token is on the keyword line, the expression may
+   itself continue across later lines (newlines are whitespace).
+   Examples:  `return x + 1`      value parsed;
+              `return` / `return\nx`   bare return; `x` is a separate statement. *)
+
+break_stmt = "break" ;
+
+continue_stmt = "continue" ;
+
+echo_stmt = "echo" [ expression { "," expression } [ "," ] ] ;
+(* SAME-LINE RULE for the FIRST value only: the argument list is entered only
+   if the first expression token is on the same line as ECHO and is not "}",
+   EOF or ";".  A bare `echo` prints a blank line.  A trailing comma is allowed.
+   After the first expression has been accepted, comma-separated continuations
+   are NOT re-checked for line, so `echo a,\nb` prints both a and b. *)
+
+rewind_stmt = "rewind" IDENT "by" expression ;
+(* The rewind target is a bare variable name IDENT (not an arbitrary target);
+   the amount is a full general expression. *)
+
+expression_statement = assignment ;
+(* Only an expression STATEMENT parses assignment.  parser.expression() (used
+   for every nested value position) is just `logic_or` and excludes "=".
+   Consequently assignments are rejected inside conditions, iterables, return /
+   echo values, call arguments, indexes, list items and map entries:
+   `if x = 1 { }`, `f(x = 1)`, `[x = 1]` are syntax errors. *)
+
+
+(* ----------------------------------------------------------------------------
+   2. EXPRESSIONS — PRECEDENCE LADDER (loosest first, tightest last)
+
+   assignment (= += -= *= /=, RIGHT-associative, statement level only)
+     -> or
+     -> and
+     -> not / !  (logic_not prefix layer)
+     -> comparison (== != <= >= < > in)
+     -> additive (+ -)
+     -> multiplicative  ("*" | "/" | "%")
+     -> unary (- and not / !)
+     -> postfix (calls, indexes, dot fields, @ / ago)
+     -> primary (literals, variables, grouping, list, map, func expr)
+
+   Every binary layer except assignment is built with a `{ op next }` loop,
+   i.e. LEFT-associative.  Comparisons (including `in`) all share one level and
+   chain left-to-right:  a < b < c  ==  (a < b) < c  (no Python-style chained
+   comparison semantics).
+   ---------------------------------------------------------------------------- *)
+
+(* General value expression used in all nested positions (parser.expression). *)
+expression = logic_or ;
+
+(* Right-associative assignment: the RHS is itself `assignment`, which permits
+   chained assignment such as  a = b = 1.  The parser does not validate the
+   target shape here; conventionally it is an IDENT, a postfix index or a dot
+   field (semantic checks happen later). *)
+assignment = logic_or [ assign_op assignment ] ;
+assign_op  = "=" | "+=" | "-=" | "*=" | "/=" ;
+
+logic_or = logic_and { or_op logic_and } ;
+or_op    = "or" | "||" ;
+
+logic_and = logic_not { and_op logic_not } ;
+and_op    = "and" | "&&" ;
+
+logic_not = not_op logic_not
+          | comparison ;
+not_op    = "not" | "!" ;
+
+comparison = additive { comparison_op additive } ;
+comparison_op = "==" | "!=" | "<=" | ">=" | "<" | ">" | "in" ;
+(* "in" is the same IN keyword used by `for ... in`; here it is the binary
+   membership comparison.  "&&"/"||"/"!" are lexed as the AND/OR/NOT tokens and
+   are therefore exact aliases for "and"/"or"/"not". *)
+
+additive = multiplicative { ("+" | "-") multiplicative } ;
+
+multiplicative = unary { ("*" | "/" | "%") unary } ;
+
+unary = "-" unary
+      | not_op unary
+      | postfix ;
+
+(* ----------------------------------------------------------------------------
+   NOTE on the duplicated `not` / `!` rule (predictive-overlap ambiguity):
+
+   parser.logic_not handles a leading not/! ABOVE comparison, while
+   parser.unary also handles not/! directly above postfix.  In a plain
+   unordered EBNF the two overlap; the recursive-descent call order resolves
+   the parse deterministically:
+
+   * A leading not/! at the start of an `and` operand is consumed by
+     `logic_not`, whose operand then runs through `comparison`:
+         not a == b   ==  not (a == b)
+         not a * b    ==  not (a * b)
+   * The `unary` not/! alternative is reached for operands parsed directly by
+     `unary` — the right operand of * / % and after another unary prefix:
+         a * not b    ==  a * (not b)
+         a % -not b   ==  a % (-(not b))
+   Treat the alternatives as ordered exactly as in the parser.
+   ---------------------------------------------------------------------------- *)
+
+postfix = primary { postfix_suffix } ;
+
+postfix_suffix =
+      "(" arguments ")"          (* call            *)
+    | "[" expression "]"         (* index           *)
+    | "." IDENT                  (* dot field sugar *)
+    | temporal_op unary          (* @ / ago revision read *)
+    ;
+
+temporal_op = "@" | "ago" ;
+(* `x@0` is the CURRENT value of x; `x@n` is the value n revisions back
+   (`x ago n` is identical; `x ago 0` is current).  The offset is parsed with
+   `unary`, which itself descends into `postfix`, so it greedily absorbs any
+   following call/index/dot/@ suffixes:
+       x@1 + 2   == (x@1) + 2      (binary arithmetic is NOT part of the offset)
+       x@(1+2)                     (parentheses make a compound offset)
+       x@1[0]    == x @ (1[0])     (the [0] binds to the offset factor 1)
+       x@1@2     == x @ (1@2)
+   To index/call/field the TEMPORAL RESULT itself, parenthesize the target:
+       (x@1)[0] ,  (x@1).field ,  (x@1)(args)
+   Suffixes written BEFORE @ attach to the target normally:  a.b[0]@1. *)
+
+(* Call arguments: full expressions, comma separated, with optional trailing
+   comma.  (The closing parenthesis belongs to `postfix_suffix`.) *)
+arguments = [ expression { "," expression } [ "," ] ] ;
+
+primary =
+      NUM
+    | STR
+    | "true"
+    | "false"
+    | "null"
+    | IDENT
+    | "(" expression ")"
+    | list_literal
+    | map_literal
+    | func_expression
+    ;
+(* A leading "{" in EXPRESSION context is a map; a leading "{" in STATEMENT
+   context is always a block (see `statement`).  A leading FUNC in expression
+   context is a function expression; at statement start FUNC is always a
+   declaration and requires a name. *)
+
+
+(* ---- collection literals -------------------------------------------------- *)
+
+list_literal = "[" [ expression { "," expression } [ "," ] ] "]" ;
+(* Empty list [] allowed; a single trailing comma is allowed; empty slots such
+   as [1,,2] are not. *)
+
+map_literal = "{" [ map_entry { "," map_entry } [ "," ] ] "}" ;
+(* Empty map {} allowed; a single trailing comma is allowed. *)
+
+map_entry =
+      IDENT ":" expression        (* identifier-key sugar                    *)
+    | expression ":" expression   (* general (possibly computed) key         *)
+    ;
+(* MAP-KEY / SUGAR AMBIGUITY (resolved by one-token lookahead in the parser):
+   if the current token is IDENT and the token after it is ":", the first
+   alternative is chosen and the identifier's spelling becomes a STRING key
+   (an ast.StringLit, exactly as if written "name": ...).  Otherwise the key is
+   parsed as a general expression.  Thus `{name: "Ada"}` and `{"name": "Ada"}`
+   build the same string-keyed entry, while `{a + 1: v}` uses a computed key.
+   Semantically Chronicle maps are ordered and all keys are strings.
+   NOTE the same characters `{ ... }` are a block at statement start: the
+   statement `{a: 1}` is parsed as a block and fails at ":"; write the map in an
+   expression position, e.g. `x = {a: 1}` or `echo {a: 1}`. *)
+
+
+(* ---- function expression (anonymous or named) ----------------------------- *)
+
+func_expression = "func" [ IDENT ] parameter_list block ;
+(* The optional name is a local binding inside the expression (useful for
+   recursion).  An anonymous `func(...) {...}` cannot begin an expression
+   statement because statement-leading FUNC is parsed as `func_decl` (name
+   required); use it as an argument / initializer or parenthesize it:
+   `(func(x) { return x })(1)`. *)
+
+
+(* ============================================================================
+   3. LEXICAL GRAMMAR
+   ============================================================================ *)
+
+(* ---- keywords (reserved; matched before the generic IDENT rule) ----------- *)
+
+keyword =
+      "func" | "if" | "else" | "while" | "for" | "in"
+    | "return" | "break" | "continue" | "echo"
+    | "rewind" | "by"
+    | "true" | "false" | "null"
+    | "and" | "or" | "not" | "ago"
+    ;
+(* Exactly 19 keywords.  The lexer's KEYWORDS table maps these to distinct token
+   types, so a keyword can never be used as a plain IDENT (e.g. `m.if` is an
+   error because the field after "." must be an IDENT token). *)
+
+
+(* ---- identifiers ---------------------------------------------------------- *)
+
+IDENT = ident_start { ident_continue } ;
+
+ident_start    = letter | "_" ;
+ident_continue = letter | digit | "_" ;
+
+digit = "0" | "1" | "2" | "3" | "4"
+      | "5" | "6" | "7" | "8" | "9" ;
+
+letter = ? ASCII "A".."Z" / "a".."z", or any Unicode alphabetic character
+           accepted by Python str.isalpha() ? ;
+(* Continuation letters/digits likewise follow Python str.isalnum(), so Unicode
+   letters and decimal digits are accepted; the ASCII forms are the portable
+   subset.  Identifiers are case-sensitive.  If an IDENT spelling equals a
+   `keyword`, the keyword token is emitted instead. *)
+
+
+(* ---- numbers -------------------------------------------------------------- *)
+
+NUM = digits [ "." digits ] ;
+
+digits = digit { digit } ;
+(* One numeric type (the lexer tags the value int when there is no decimal
+   point and float otherwise).  There is no sign in the token (unary "-" is an
+   operator), no exponent, and no leading-dot form: ".5" is "." then NUM 5.
+   The decimal point is consumed only when a digit follows it, so "3." lexes as
+   NUM 3 followed by the "." punctuator.  The normative/portable syntax is the
+   ASCII [0-9] shown above; the reference scanner actually calls Python
+   str.isdigit(), so non-ASCII Unicode digit characters are accepted as digits
+   too (and likewise str.isalnum() governs identifier continuation). *)
+
+
+(* ---- strings -------------------------------------------------------------- *)
+
+STR = single_line_string | triple_string ;
+
+single_line_string =
+      '"' { dq_string_unit } '"'
+    | "'" { sq_string_unit } "'"
+    ;
+
+dq_string_unit = ? any character except '"', backslash, CR and LF ?
+               | escape_sequence ;
+sq_string_unit = ? any character except "'", backslash, CR and LF ?
+               | escape_sequence ;
+
+backslash = ? the single backslash character U+005C ? ;
+
+escape_sequence = backslash
+                  ( "n" | "t" | "r" | backslash | '"' | "'" | "0"
+                  | ? any other character, which is kept literally ? ) ;
+(* Recognized escapes:  \n (LF), \t (TAB), \r (CR), \\ (\), \" ("), \' ('),
+   \0 (NUL).  Any other `\x` yields x itself.  A raw newline inside a
+   single-line string is a LexError; the sole implementation exception is a
+   backslash immediately followed by a newline, which is consumed as an escaped
+   (literal) newline.  Use "\n" or a triple string for multi-line text. *)
+
+triple_string =
+      '"""' { triple_dq_unit } '"""'
+    | "'''" { triple_sq_unit } "'''"
+    ;
+
+triple_dq_unit = ? any character, except a run of three consecutive '"' ? ;
+triple_sq_unit = ? any character, except a run of three consecutive "'" ? ;
+(* Triple-quoted strings are RAW: backslashes are literal (no escape
+   processing), newlines are allowed, and a single quote or a pair of quotes
+   may appear freely — only three matching quotes close the string.  The lexer
+   tests for the triple form before the ordinary one, so a leading '"""' always
+   starts a triple string. *)
+
+
+(* ---- comments (skipped by the lexer; equivalent to whitespace) ----------- *)
+
+COMMENT = line_comment | block_comment ;
+
+line_comment = ("#" | "//") { ? any character except CR or LF ? } ;
+(* Both "#" and "//" run to the end of the current line. *)
+
+block_comment = "/*" { ? any character ? } "*/" ;
+(* Block comments are NOT nested: the first "*/" closes the comment.  An
+   unterminated block comment is a LexError.  The lexer checks "//" and "/*"
+   before treating "/" as the division operator. *)
+
+
+(* ---- whitespace ----------------------------------------------------------- *)
+
+whitespace = { " " | ? U+0009 horizontal tab ?
+              | ? U+000D carriage return ?
+              | ? U+000A line feed ? } ;
+(* Only space, tab, CR and LF are whitespace; other control/format characters
+   (e.g. vertical tab, form feed) are rejected as unexpected characters.
+   Newlines do not terminate statements by themselves. *)
+
+
+(* ---- operators and punctuation -------------------------------------------- *)
+
+punctuator =
+      "==" | "!=" | "<=" | ">="                 (* comparison                 *)
+    | "+=" | "-=" | "*=" | "/="                 (* compound assignment        *)
+    | "&&" | "||"                               (* aliases for and / or      *)
+    | "+" | "-" | "*" | "/" | "%"               (* arithmetic                 *)
+    | "@"                                       (* temporal revision read     *)
+    | "(" | ")" | "{" | "}" | "[" | "]"         (* grouping / blocks / index *)
+    | "," | ";" | ":" | "."                     (* separators / field access  *)
+    | "<" | ">" | "=" | "!"                     (* comparison / assign / not  *)
+    ;
+(* Two-character tokens are matched before single-character tokens (maximal
+   munch via the lexer's TWO_CHAR table).  "!" alone is NOT; "!=" is inequality.
+   There is no ternary "?:", no bitwise operators, no "&"/"|" single tokens, and
+   no "?" token. *)
+
+(* ============================ END OF GRAMMAR =============================== *)

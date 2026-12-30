@@ -1,0 +1,86 @@
+# ===========================================================================
+# 08_data_pipeline.chron
+# A product/score dataset flows through map, filter, reduce and sort. Map
+# keys/values/get plus string helpers and join turn the derived data into a
+# small, deterministic text report. There is no randomness: the same input
+# always prints the same report.
+# ===========================================================================
+
+echo "=============================================="
+echo "       PRODUCT QUALITY DATA PIPELINE"
+echo "=============================================="
+
+products = [
+  {name: "Aurora Lamp",    category: "home",        score: 88, units: 120},
+  {name: "Bolt Charger",   category: "electronics", score: 94, units: 210},
+  {name: "Cedar Desk",     category: "home",        score: 79, units: 64},
+  {name: "Drift Keyboard", category: "electronics", score: 91, units: 175},
+  {name: "Echo Bottle",    category: "outdoors",    score: 84, units: 98},
+  {name: "Flare Speaker",  category: "electronics", score: 76, units: 140},
+  {name: "Grove Tent",     category: "outdoors",    score: 90, units: 55}
+]
+
+# --- map: project the fields the report needs -------------------------------
+names = map(products, func(p) { return p.name })
+scores = map(products, func(p) { return p.score })
+echo "Catalog:", join(names, ", ")
+echo "Score range:", min(scores), "to", max(scores)
+
+# --- sort: deterministic ordering (maps do not sort directly, sort fields) -
+ordered_names = sort(names)
+ascending = sort(scores)
+echo "Names A-Z:", join(ordered_names, " | ")
+echo "Scores ascending:", join(ascending, ", ")
+echo "Top three:", join(slice(reverse(ascending), 0, 3), ", ")
+
+# --- filter + map: the high scorers, shouted --------------------------------
+top = filter(products, func(p) { return p.score >= 90 })
+top_names = map(top, func(p) { return upper(p.name) })
+echo "Top rated (>= 90):", join(top_names, ", ")
+
+# --- reduce: totals and the average score ------------------------------------
+total_units = reduce(products, func(acc, p) { return acc + p.units }, 0)
+total_score = reduce(scores, func(acc, s) { return acc + s }, 0)
+average = total_score / len(products)
+echo "Units sold:", total_units, "| Average score:", average
+assert(total_units == 862, "unit total")
+assert(average == 86, "average score is exactly 86")
+
+# --- keys / values / get on a single record ----------------------------------
+sample = products[1]
+echo "Fields:", join(keys(sample), ", ")
+echo "get score:", get(sample, "score"), "| missing warranty default:", get(sample, "warranty_months", 12)
+echo "Record values:", join(values(sample), " / ")
+
+# --- string helpers ----------------------------------------------------------
+raw_title = "  Chronicle Quality Report  "
+title = trim(raw_title)
+slug = lower(replace(title, " ", "-"))
+tags = split("home,electronics,outdoors", ",")
+echo "Title:", title
+echo "Upper:", upper(title)
+echo "Slug:", slug
+echo "Starts with 'chronicle':", starts_with(lower(title), "chronicle")
+echo "Tags:", join(tags, " + ")
+
+# --- final report: index scores by name with reduce, then render sorted rows
+score_by_name = reduce(products, func(acc, p) { return put(acc, p.name, p.score) }, {})
+
+func render_line(name) {
+  score = get(score_by_name, name, 0)
+  verdict = "ok"
+  if score < 85 { verdict = "review" }
+  return "  " + name + " -> " + str(score) + " (" + verdict + ")"
+}
+
+report = map(ordered_names, render_line)
+
+echo
+echo "----------------------------------------------"
+echo "RANKED REPORT (alphabetical, deterministic)"
+echo "----------------------------------------------"
+echo join(report, "\n")
+echo "----------------------------------------------"
+echo "Report rows:", len(report), "| Tags:", len(tags)
+assert(len(report) == len(products), "one report row per product")
+assert(sort(keys(score_by_name)) == ordered_names, "index covers every product")

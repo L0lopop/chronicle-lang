@@ -1,0 +1,6 @@
+# g01_hello.chron - Hello, Chronicle! Basic echo output.
+echo "Hello, Chronicle!"
+echo "Welcome to the time-aware language."
+echo "numbers:", 1, 2, 3
+echo
+echo "goodbye"

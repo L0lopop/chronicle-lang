@@ -1,0 +1,24 @@
+# g12_temporal_history.chron - every assignment is a revision: @, ago, history().
+x = 1
+x = 2
+x = 3
+x = 4
+echo x
+echo x@0
+echo x@1
+echo x@2
+echo x@3
+echo x ago 1
+echo x ago 3
+echo history(x)
+
+word = "first"
+word = "second"
+echo word@1
+echo history(word)
+
+score = 0
+score += 10
+score += 10
+echo history(score)
+echo score@2

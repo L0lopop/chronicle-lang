@@ -1,0 +1,22 @@
+﻿================================================================================
+ Chronicle vs CPython - identical tasks, whole-process wall time (median of 5)
+================================================================================
+ date: 2026-12-30 22:02:56
+ python: Python 3.12.10
+ chronicle host: dist\chronicle.exe
+
+task         Python ms     Chron ms    Native ms   output match
+------------------------------------------------------------------------------------
+fib               36,9        164,2        135,2   IDENTICAL
+          Chronicle/Python = 4.45x (>1 means Python faster) | Native/Python = 3.66x | native vs interpreter = 1.21x
+loops             79,8        257,4        198,1   IDENTICAL
+          Chronicle/Python = 3.23x (>1 means Python faster) | Native/Python = 2.48x | native vs interpreter = 1.3x
+sieve             28,7         11,5          9,9   IDENTICAL
+          Chronicle/Python = 0.4x (>1 means Python faster) | Native/Python = 0.34x | native vs interpreter = 1.16x
+strings           40,8         66,2         61,4   IDENTICAL
+          Chronicle/Python = 1.62x (>1 means Python faster) | Native/Python = 1.5x | native vs interpreter = 1.08x
+
+Notes: timings include process startup. fib/loops are compute-dominated;
+sieve (N=400) is startup-dominated. Chronicle stores a revision history per
+variable, so loop counters keep a chronicle; the native codegen keeps the same
+dynamic Val/Env model (it removes AST walking, not dynamic dispatch).

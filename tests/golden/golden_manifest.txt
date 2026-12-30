@@ -1,0 +1,14 @@
+g01_hello.chron|g01_hello.expected.txt
+g02_arithmetic.chron|g02_arithmetic.expected.txt
+g03_strings.chron|g03_strings.expected.txt
+g04_variables.chron|g04_variables.expected.txt
+g05_lists.chron|g05_lists.expected.txt
+g06_maps.chron|g06_maps.expected.txt
+g07_if_else.chron|g07_if_else.expected.txt
+g08_while.chron|g08_while.expected.txt
+g09_for_break_continue.chron|g09_for_break_continue.expected.txt
+g10_functions_recursion.chron|g10_functions_recursion.expected.txt
+g11_closures_hof.chron|g11_closures_hof.expected.txt
+g12_temporal_history.chron|g12_temporal_history.expected.txt
+g13_rewind.chron|g13_rewind.expected.txt
+g14_freeze_restore.chron|g14_freeze_restore.expected.txt

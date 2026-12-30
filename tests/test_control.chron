@@ -1,0 +1,470 @@
+# ===========================================================================
+# Chronicle control-flow & functions self-check (success paths only).
+# Deeper edge cases for truthiness, loops, break/continue, closures,
+# higher-order functions, compound assignment, precedence, math and scope.
+# Runs on the native Chronicle host from the project root:
+#   .\dist\chronicle.exe tests\test_control.chron
+# ===========================================================================
+
+# ---- truthiness inside if -------------------------------------------------
+func is_truthy(v) {
+    if v { return true }
+    return false
+}
+assert(is_truthy(true) == true, "true is truthy"); assert(is_truthy(1) == true, "non-zero number is truthy")
+assert(is_truthy(-1) == true, "negative number is truthy"); assert(is_truthy(0.5) == true, "non-zero decimal is truthy")
+assert(is_truthy("0") == true, "non-empty string is truthy even when it reads 0"); assert(is_truthy("false") == true, "the text false is a non-empty string")
+assert(is_truthy([0]) == true, "non-empty list is truthy even with a falsy element"); assert(is_truthy([null]) == true, "a list holding null is still non-empty")
+assert(is_truthy({k: 0}) == true, "non-empty map is truthy even with a zero value"); assert(is_truthy(false) == false, "false is falsy")
+assert(is_truthy(null) == false, "null is falsy"); assert(is_truthy(0) == false, "integer zero is falsy")
+assert(is_truthy(0.0) == false, "decimal zero is falsy"); assert(is_truthy("") == false, "empty string is falsy")
+assert(is_truthy([]) == false, "empty list is falsy"); assert(is_truthy({}) == false, "empty map is falsy")
+# Every falsy form routes to the else branch; truthy forms run the body.
+truth_marks = []
+if 1 { truth_marks = append(truth_marks, "one") }
+if 0 { truth_marks = append(truth_marks, "zero") }
+if "" { truth_marks = append(truth_marks, "empty-string") } else { truth_marks = append(truth_marks, "empty-string-falsy") }
+if [] { truth_marks = append(truth_marks, "empty-list") } else { truth_marks = append(truth_marks, "empty-list-falsy") }
+if {} { truth_marks = append(truth_marks, "empty-map") } else { truth_marks = append(truth_marks, "empty-map-falsy") }
+if null { truth_marks = append(truth_marks, "null") } else { truth_marks = append(truth_marks, "null-falsy") }
+if false { truth_marks = append(truth_marks, "false") } else { truth_marks = append(truth_marks, "false-falsy") }
+assert(truth_marks == ["one", "empty-string-falsy", "empty-list-falsy", "empty-map-falsy", "null-falsy", "false-falsy"], "if/else truthiness routing")
+# An if with no else simply does nothing when its condition is falsy.
+side_effect = 0
+if false { side_effect = 99 }
+if null { side_effect = 99 }
+if 0 { side_effect = 99 }
+if "" { side_effect = 99 }
+assert(side_effect == 0, "falsy if without else has no effect")
+if "go" { side_effect = 1 }
+assert(side_effect == 1, "if body used purely for side effects")
+
+# ---- else if chains -------------------------------------------------------
+func grade(score) {
+    if score >= 90 { return "A" }
+    else if score >= 80 { return "B" }
+    else if score >= 70 { return "C" }
+    else if score >= 60 { return "D" }
+    else { return "F" }
+}
+assert(grade(95) == "A", "grade high A"); assert(grade(90) == "A", "grade A lower boundary")
+assert(grade(89) == "B", "grade B upper boundary"); assert(grade(80) == "B", "grade B lower boundary")
+assert(grade(70) == "C", "grade C boundary"); assert(grade(60) == "D", "grade D boundary")
+assert(grade(59) == "F", "grade just below D"); assert(grade(0) == "F", "grade zero")
+# The first matching branch wins even when a later condition would also hold.
+func classify(n) {
+    if n > 0 { return "positive" }
+    else if n > 100 { return "huge" }
+    else if n == 0 { return "zero" }
+    else { return "negative" }
+}
+assert(classify(1000) == "positive", "first matching else-if branch wins"); assert(classify(0) == "zero", "middle else-if branch")
+assert(classify(-7) == "negative", "final else branch")
+# An else-if chain can drive side effects / assignments instead of returns.
+label = "?"
+temperature = 22
+if temperature > 30 { label = "hot" }
+else if temperature > 15 { label = "mild" }
+else { label = "cold" }
+assert(label == "mild", "else-if chain assigning an outer variable")
+
+# ---- while loops with counters -------------------------------------------
+i = 1
+sum_1_to_10 = 0
+while i <= 10 {
+    sum_1_to_10 += i
+    i += 1
+}
+assert(sum_1_to_10 == 55, "while sums 1 through 10"); assert(i == 11, "while counter ends one past the bound")
+powers = []
+p = 1
+while p <= 100 {
+    powers = append(powers, p)
+    p *= 2
+}
+assert(powers == [1, 2, 4, 8, 16, 32, 64], "while with a doubling counter"); assert(p == 128, "doubling counter overshoots the limit")
+countdown = []
+n = 3
+while n > 0 {
+    countdown = append(countdown, n)
+    n -= 1
+}
+assert(countdown == [3, 2, 1], "while countdown collects descending values"); assert(n == 0, "countdown ends at zero")
+# break in a while loop: exact prefix and trigger value.
+while_break_out = []
+k = 0
+while true {
+    k += 1
+    if k == 5 { break }
+    while_break_out = append(while_break_out, k)
+}
+assert(while_break_out == [1, 2, 3, 4], "while break keeps the prefix"); assert(k == 5, "break leaves the counter at the trigger")
+# continue in a while loop: increment happens before the skip.
+while_continue_out = []
+k = 0
+while k < 10 {
+    k += 1
+    if k % 2 == 1 { continue }
+    while_continue_out = append(while_continue_out, k)
+}
+assert(while_continue_out == [2, 4, 6, 8, 10], "while continue skips odd numbers"); assert(k == 10, "while continue still reaches termination")
+
+# ---- for loops over every iterable kind ----------------------------------
+range_one = []
+for v in range(5) { range_one = append(range_one, v) }
+assert(range_one == [0, 1, 2, 3, 4], "for over range(5)")
+range_two = []
+for v in range(2, 8) { range_two = append(range_two, v) }
+assert(range_two == [2, 3, 4, 5, 6, 7], "for over range(2, 8)")
+range_step = []
+for v in range(0, 10, 2) { range_step = append(range_step, v) }
+assert(range_step == [0, 2, 4, 6, 8], "for over stepped range")
+range_back = []
+for v in range(10, 0, -2) { range_back = append(range_back, v) }
+assert(range_back == [10, 8, 6, 4, 2], "for over negative-step range")
+fruits = ["apple", "banana", "cherry"]
+upper_fruits = []
+for fruit in fruits { upper_fruits = append(upper_fruits, upper(fruit)) }
+assert(upper_fruits == ["APPLE", "BANANA", "CHERRY"], "for over a list")
+letters = []
+for ch in "abc" { letters = append(letters, ch) }
+assert(letters == ["a", "b", "c"], "for over a string yields characters"); assert(join(letters, "") == "abc", "collected characters rejoin")
+capitals = {france: "Paris", japan: "Tokyo", egypt: "Cairo"}
+country_keys = []
+capital_cities = []
+for country in capitals {
+    country_keys = append(country_keys, country)
+    capital_cities = append(capital_cities, capitals[country])
+}
+assert(country_keys == ["france", "japan", "egypt"], "for over a map yields ordered keys"); assert(capital_cities == ["Paris", "Tokyo", "Cairo"], "indexing map by iterated key")
+builder_src = builder()
+push(builder_src, 7)
+push(builder_src, 8)
+builder_seen = []
+for value in builder_src { builder_seen = append(builder_seen, value) }
+assert(builder_seen == [7, 8], "for over a builder snapshot")
+
+# ---- nested loops and localized break / continue --------------------------
+sum_pairs = []
+for a in [1, 2, 3] {
+    for b in [10, 20] {
+        sum_pairs = append(sum_pairs, a + b)
+    }
+}
+assert(sum_pairs == [11, 21, 12, 22, 13, 23], "nested for loops run in exact order")
+grid = []
+for r in range(3) {
+    row = []
+    for c in range(5) {
+        if c == 3 { break }
+        row = append(row, c)
+    }
+    grid = append(grid, row)
+}
+assert(grid == [[0, 1, 2], [0, 1, 2], [0, 1, 2]], "break exits only the inner loop")
+nested_continue = []
+for r in [1, 2] {
+    for c in range(4) {
+        if c == 1 { continue }
+        nested_continue = append(nested_continue, r * 10 + c)
+    }
+}
+assert(nested_continue == [10, 12, 13, 20, 22, 23], "continue affects only the inner loop")
+for_break_out = []
+for n in range(1, 100) {
+    if n == 6 { break }
+    for_break_out = append(for_break_out, n)
+}
+assert(for_break_out == [1, 2, 3, 4, 5], "for break collects the prefix")
+for_continue_out = []
+for n in range(1, 11) {
+    if n % 2 == 0 { continue }
+    for_continue_out = append(for_continue_out, n)
+}
+assert(for_continue_out == [1, 3, 5, 7, 9], "for continue keeps odd values")
+# A break inside a while nested in a for must not stop the outer for.
+mixed_out = []
+for outer in [1, 2, 3] {
+    t = 0
+    while t < 10 {
+        t += 1
+        if t == 3 { break }
+        mixed_out = append(mixed_out, outer * 10 + t)
+    }
+}
+assert(mixed_out == [11, 12, 21, 22, 31, 32], "inner while break leaves outer for running")
+# break / continue while iterating a string.
+broken_word = ""
+for ch in "chronicle" {
+    if ch == "i" { break }
+    broken_word += ch
+}
+assert(broken_word == "chron", "break stops string iteration")
+filtered_word = ""
+for ch in "abcdef" {
+    if ch == "a" or ch == "e" { continue }
+    filtered_word += ch
+}
+assert(filtered_word == "bcdf", "continue skips selected characters")
+
+# ---- functions: parameters, returns, early return ------------------------
+func add3(a, b, c) { return a + b + c }
+assert(add3(1, 2, 3) == 6, "three parameters")
+func full_name(first, last) { return first + " " + last }
+assert(full_name("Ada", "Lovelace") == "Ada Lovelace", "multiple string parameters")
+func answer() { return 42 }
+assert(answer() == 42, "explicit return value")
+func noop() { }
+assert(noop() == null, "falling off the end returns null")
+func maybe(flag) {
+    if flag { return "yes" }
+    return "no"
+}
+assert(maybe(true) == "yes", "early return from if"); assert(maybe(false) == "no", "fallback return after skipped if")
+func bare_return(x) {
+    if x > 0 { return }
+    return x
+}
+assert(bare_return(5) == null, "bare return yields null"); assert(bare_return(-3) == -3, "explicit value return still works")
+func clamp(x, lo, hi) {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+assert(clamp(-5, 0, 10) == 0, "clamp low early return"); assert(clamp(50, 0, 10) == 10, "clamp high early return")
+assert(clamp(5, 0, 10) == 5, "clamp middle final return")
+
+# ---- recursion: factorial, fibonacci, gcd, list recursion ----------------
+func fact(n) {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+assert(fact(0) == 1, "factorial of zero"); assert(fact(1) == 1, "factorial of one")
+assert(fact(5) == 120, "factorial of five"); assert(fact(10) == 3628800, "factorial of ten")
+func fib(n) {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+assert(fib(0) == 0 and fib(1) == 1, "fibonacci base cases"); assert(fib(10) == 55, "fibonacci tenth value")
+assert(map(range(11), fib) == [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55], "full fibonacci sequence")
+func gcd(a, b) {
+    if b == 0 { return a }
+    return gcd(b, a % b)
+}
+assert(gcd(48, 18) == 6, "gcd common factors"); assert(gcd(17, 5) == 1, "gcd coprime")
+assert(gcd(270, 192) == 6, "gcd larger numbers"); assert(gcd(7, 7) == 7, "gcd equal numbers")
+func sum_list(xs) {
+    if len(xs) == 0 { return 0 }
+    return xs[0] + sum_list(slice(xs, 1))
+}
+assert(sum_list([1, 2, 3, 4, 5]) == 15, "recursion over list slices"); assert(sum_list([]) == 0, "recursive list base case")
+
+# ---- functions returning functions & mutable closures --------------------
+func make_linear(a, b) {
+    return func(x) { return a * x + b }
+}
+linear = make_linear(3, 2)
+assert(linear(4) == 14, "returned function captures two parameters"); assert(make_linear(2, 10)(5) == 20, "immediate call of returned function")
+# A counter closure reads and mutates its captured variable across calls.
+func make_counter(start) {
+    count = start
+    return func() {
+        count = count + 1
+        return count
+    }
+}
+counter_a = make_counter(0)
+assert(counter_a() == 1, "counter first call"); assert(counter_a() == 2, "counter second call sees mutated state")
+assert(counter_a() == 3, "counter third call")
+# Two counters are independent closures with separate captured variables.
+counter_b = make_counter(100)
+assert(counter_b() == 101, "second counter starts from its own seed"); assert(counter_a() == 4, "first counter keeps its own state")
+assert(counter_b() == 102, "second counter advances independently"); assert(counter_b() == 103, "second counter continues")
+# Closure with a parameter that accumulates into captured state.
+func make_accumulator() {
+    total = 0
+    return func(x) {
+        total += x
+        return total
+    }
+}
+acc = make_accumulator()
+assert(acc(5) == 5, "accumulator first add"); assert(acc(3) == 8, "accumulator remembers total")
+assert(acc(-2) == 6, "accumulator handles negatives")
+acc_other = make_accumulator()
+assert(acc_other(10) == 10, "independent accumulator starts at zero"); assert(acc(1) == 7, "original accumulator unaffected by the other")
+# Functions are first-class values that can live in a list and be called.
+func square(x) { return x * x }
+func cube(x) { return x * x * x }
+func_bag = [square, cube]
+assert(map(func_bag, func(f) { return f(3) }) == [9, 27], "functions stored in a list and invoked")
+
+# ---- higher order: map / filter / reduce ---------------------------------
+func double(x) { return x * 2 }
+func is_even(x) { return x % 2 == 0 }
+assert(map([1, 2, 3], double) == [2, 4, 6], "map with a named function"); assert(map([], double) == [], "map over an empty list")
+assert(map([1, 2, 3, 4], func(x) { return x + 10 }) == [11, 12, 13, 14], "map with anonymous function"); assert(map(["a", "b"], func(s) { return s + "!" }) == ["a!", "b!"], "map over strings")
+assert(filter([1, 2, 3, 4, 5, 6], is_even) == [2, 4, 6], "filter with named function"); assert(filter([1, 2, 3, 4], func(x) { return x > 2 }) == [3, 4], "filter with anonymous function")
+assert(filter([1, 2, 3], func(x) { return false }) == [], "filter rejecting everything"); assert(filter([], func(x) { return true }) == [], "filter over empty list")
+assert(reduce([1, 2, 3, 4], func(a, b) { return a + b }, 100) == 110, "reduce with explicit initial value"); assert(reduce([1, 2, 3, 4], func(a, b) { return a * b }, 1) == 24, "reduce product with initial one")
+# reduce without an initial value uses the first element as the accumulator.
+assert(reduce([1, 2, 3, 4], func(a, b) { return a * b }) == 24, "reduce product without initial"); assert(reduce(["a", "b", "c"], func(acc, s) { return acc + s }) == "abc", "reduce strings without initial")
+assert(reduce([42], func(a, b) { return a + b }) == 42, "reduce singleton without initial")
+func max_pair(a, b) {
+    if a > b { return a }
+    return b
+}
+assert(reduce([3, 7, 2, 9, 4], max_pair) == 9, "reduce with named function finds max")
+assert(reduce([1, 2, 3], func(acc, x) { return append(acc, x * 10) }, []) == [10, 20, 30], "reduce builds a list")
+# Composed pipeline: filter, map, then reduce.
+data = [1, 2, 3, 4, 5, 6]
+even_squares = map(filter(data, is_even), func(x) { return x * x })
+assert(even_squares == [4, 16, 36], "filter then map pipeline"); assert(reduce(even_squares, func(a, b) { return a + b }, 0) == 56, "reduce closes the pipeline")
+
+# ---- compound assignment --------------------------------------------------
+cv = 10
+cv += 5
+assert(cv == 15, "+= adds")
+cv -= 3
+assert(cv == 12, "-= subtracts")
+cv *= 2
+assert(cv == 24, "*= multiplies")
+cv /= 6
+assert(cv == 4, "/= divides")
+cw = 1
+cw += 1.5
+assert(cw == 2.5, "+= with decimals")
+cw *= 2
+assert(cw == 5, "*= decimal result")
+cw /= 2
+assert(cw == 2.5, "/= yields a decimal")
+cw -= 0.25
+assert(cw == 2.25, "-= decimal")
+compound_list = [10, 20, 30]
+compound_list[1] += 5
+assert(compound_list == [10, 25, 30], "compound assignment into a list index")
+compound_list[0] -= 4
+assert(compound_list == [6, 25, 30], "second compound index update")
+compound_string = "chron"
+compound_string += "icle"
+assert(compound_string == "chronicle", "+= concatenates strings")
+compound_map = {count: 1}
+compound_map.count += 4
+assert(compound_map.count == 5, "compound assignment into a map field"); assert(compound_map == {count: 5}, "map after compound field update")
+
+# ---- operator precedence, unary minus / not ------------------------------
+assert(2 + 3 * 4 == 14, "multiplication binds before addition"); assert((2 + 3) * 4 == 20, "parentheses override precedence")
+assert(2 * 3 + 4 * 5 == 26, "mixed products and sums"); assert(10 - 3 - 2 == 5, "subtraction is left associative")
+assert(20 / 4 / 5 == 1, "division is left associative"); assert(10 + 6 % 4 == 12, "modulo binds before addition")
+assert((10 + 6) % 4 == 0, "parenthesized modulo"); assert(2 + 10 / 2 == 7, "division binds before addition")
+assert(2 * 10 / 4 == 5, "same-level mul/div evaluate left to right")
+assert(-5 == 0 - 5, "unary minus value"); assert((-3) * (-4) == 12, "unary minus on factors")
+assert(-2 * -3 == 6, "unary minus around multiplication"); assert(-(2 + 3) == -5, "unary minus of parenthesized sum")
+assert(5 - -2 == 7, "subtraction of a negative"); assert((not 1) == false, "not of truthy number")
+assert((not 0) == true, "not of zero"); assert((not "") == true, "not of empty string")
+assert((not true) == false, "not of true"); assert((not not 1) == true, "double not")
+
+# ---- short-circuit and/or return the actual operand values ---------------
+or_left_falsy = 0 or 7
+assert(or_left_falsy == 7, "or returns right operand when left is falsy")
+or_left_truthy = 5 or 9
+assert(or_left_truthy == 5, "or returns left operand when truthy")
+or_chain = false or 0 or "x"
+assert(or_chain == "x", "or chain returns first truthy operand")
+or_all_falsy = "" or [] or 0
+assert(or_all_falsy == 0, "or chain returns last operand when all falsy")
+and_left_truthy = 1 and 2
+assert(and_left_truthy == 2, "and returns right operand when left truthy")
+and_strings = "a" and "b"
+assert(and_strings == "b", "and with strings")
+and_left_zero = 0 and 9
+assert(and_left_zero == 0, "and returns falsy left operand")
+and_null = null and 9
+assert(and_null == null, "and returns null left operand")
+and_true_false = true and false
+assert(and_true_false == false, "and yields false")
+and_false_true = false and true
+assert(and_false_true == false, "and short-circuits on false"); assert((null or "fallback") == "fallback", "inline or value")
+assert(("kept" and "also kept") == "also kept", "inline and value")
+# The right operand is not even evaluated when the left decides the result.
+call_count = 0
+func bump() {
+    call_count += 1
+    return true
+}
+short_r1 = false and bump()
+short_r2 = true or bump()
+assert(call_count == 0, "short circuit skips the right side entirely")
+short_r3 = true and bump()
+assert(call_count == 1, "and evaluates right side only when left truthy")
+short_r4 = false or bump()
+assert(call_count == 2, "or evaluates right side only when left falsy"); assert(short_r1 == false and short_r2 == true, "skipped expressions keep left values")
+assert(short_r3 == true and short_r4 == true, "evaluated expressions keep right values")
+
+# ---- math builtins --------------------------------------------------------
+assert(abs(-12) == 12, "abs negative integer"); assert(abs(-2.5) == 2.5, "abs negative decimal")
+assert(abs(7) == 7, "abs positive"); assert(floor(9.9) == 9, "floor positive decimal")
+assert(floor(-2.1) == -3, "floor negative decimal"); assert(ceil(4.01) == 5, "ceil positive decimal")
+assert(ceil(-2.9) == -2, "ceil negative decimal"); assert(round(2.4) == 2, "round down")
+assert(round(2.6) == 3, "round up"); assert(round(-2.6) == -3, "round negative")
+assert(sqrt(144) == 12, "sqrt perfect square"); assert(sqrt(2) * sqrt(2) - 2 < 0.000000001, "sqrt precision")
+assert(pow(3, 4) == 81, "pow integer exponent"); assert(pow(9, 0.5) == 3, "pow fractional exponent")
+assert(pow(5, 0) == 1, "pow zero exponent"); assert(min(9, -4, 2, -10) == -10, "min variadic with negatives")
+assert(max(9, -4, 2, 10) == 10, "max variadic"); assert(min([5, 2, 8, 1, 7]) == 1, "min on a list")
+assert(max([5, 2, 8, 1, 7]) == 8, "max on a list"); assert(max(-5, -1, -9) == -1, "max of negatives")
+
+# ---- conversion and reflection -------------------------------------------
+assert(num("  7 ") == 7, "num trims whitespace"); assert(num("2.25") == 2.25, "num parses decimal text")
+assert(num(true) == 1, "num true is one"); assert(num(false) == 0, "num false is zero")
+assert(num(12) == 12, "num passes numbers through"); assert(str(42) == "42", "str integer")
+assert(str(3.5) == "3.5", "str decimal"); assert(str(true) == "true", "str boolean true")
+assert(str(false) == "false", "str boolean false"); assert(str(null) == "null", "str null")
+assert(str([1, 2]) == "[1, 2]", "str list"); assert(str({a: 1}) == '{"a": 1}', "str map")
+assert(type(1.5) == "number", "type decimal"); assert(type(-7) == "number", "type negative integer")
+assert(type("") == "string", "type empty string"); assert(type(false) == "boolean", "type boolean")
+assert(type(null) == "null", "type null"); assert(type([1]) == "list", "type list")
+assert(type({a: 1}) == "map", "type map"); assert(type(abs) == "function", "type builtin function")
+assert(type(make_counter) == "function", "type user function")
+
+# ---- block scoping --------------------------------------------------------
+# A name first assigned inside an if block is local to that block; the outer
+# variable it updates must already exist (and is mutated through the chain).
+shared = 100
+if true {
+    fresh_in_if = shared + 1
+    shared = fresh_in_if
+}
+assert(shared == 101, "outer variable mutated from inside an if block")
+# A bare block shares the enclosing scope for names that already exist.
+block_counter = 0
+{
+    local_step = 3
+    block_counter = block_counter + local_step
+}
+assert(block_counter == 3, "outer variable mutated from a standalone block")
+# Function parameters are local bindings; same-named globals stay untouched.
+param_holder = 50
+func bump_param(param_holder) {
+    param_holder = param_holder + 1
+    return param_holder
+}
+assert(bump_param(10) == 11, "parameter starts from the argument"); assert(param_holder == 50, "global with the same name is untouched")
+# A name created inside a loop body is fresh on every iteration.
+loop_locals = []
+for n in range(3) {
+    iteration_local = n * 10
+    loop_locals = append(loop_locals, iteration_local)
+}
+assert(loop_locals == [0, 10, 20], "loop-body local recomputed each iteration")
+
+# ---- structural equality edge cases --------------------------------------
+assert([1, 2, 3] == [1, 2, 3], "equal lists"); assert({a: 1, b: 2} == {b: 2, a: 1}, "maps equal regardless of key order")
+assert([1, 2] != [1, 2, 3], "different length lists unequal"); assert(true != 1, "boolean true is strictly distinct from one")
+assert(false != 0, "boolean false is strictly distinct from zero"); assert(null == null, "null equals null")
+assert("abc" == "abc", "equal strings")
+
+# ---- function composition -------------------------------------------------
+func inc(x) { return x + 1 }
+func twice(x) { return x * 2 }
+assert(inc(twice(10)) == 21, "nested calls inner first"); assert(twice(inc(10)) == 22, "nested calls outer composition")
+echo "CONTROL TESTS PASSED"

@@ -1,0 +1,22 @@
+# g05_lists.chron - list literals, indexing, copy-on-write and list builtins.
+xs = [10, 20, 30, 40]
+echo xs
+echo xs[0]
+echo xs[2]
+echo xs[-1]
+echo len(xs)
+
+xs[1] = 99
+echo xs
+echo xs@1
+
+ys = append(xs, 50)
+echo ys
+echo xs
+echo prepend(xs, 5)
+echo concat([1, 2], [3, 4])
+echo slice([1, 2, 3, 4, 5], 1, 4)
+echo reverse([1, 2, 3])
+echo sort([3, 1, 4, 1, 5, 9, 2])
+echo contains(xs, 99)
+echo xs[0] + xs[3]

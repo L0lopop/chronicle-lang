@@ -1,0 +1,7 @@
+Hello, Ada!
+42
+120
+55
+true
+false
+null

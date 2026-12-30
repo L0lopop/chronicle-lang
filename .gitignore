@@ -1,0 +1,23 @@
+# Rust build output
+/target/
+
+# Chronicle native compiler output (generated .rs/.exe/.pdb)
+/build/
+
+# Prebuilt host binary (published via GitHub Releases instead)
+/dist/
+
+# Python bytecode (Python is only used for comparison mirrors)
+__pycache__/
+*.pyc
+
+# Editor / OS
+.vs/
+.idea/
+*.user
+Thumbs.db
+.DS_Store
+
+# Scratch / logs
+*.log
+*.tmp

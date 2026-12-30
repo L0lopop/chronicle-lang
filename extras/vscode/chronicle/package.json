@@ -1,0 +1,41 @@
+{
+  "name": "chronicle-lang",
+  "displayName": "Chronicle Language",
+  "version": "1.0.0",
+  "publisher": "chronicle",
+  "description": "Syntax highlighting, snippets and language configuration for the Chronicle programming language (.chron).",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "chronicle",
+        "aliases": [
+          "Chronicle",
+          "chronicle"
+        ],
+        "extensions": [
+          ".chron"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "chronicle",
+        "scopeName": "source.chronicle",
+        "path": "./syntaxes/chronicle.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "chronicle",
+        "path": "./snippets/chronicle.json"
+      }
+    ]
+  }
+}

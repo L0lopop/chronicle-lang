@@ -1,0 +1,27 @@
+# g04_variables.chron - variables, compound assignment and a swap.
+score = 10
+echo score
+score += 5
+echo score
+score -= 3
+echo score
+score *= 2
+echo score
+score /= 4
+echo score
+
+count = 1
+count += 1
+count += 1
+echo count
+
+a = 1
+b = 2
+a = a + b
+b = a - b
+a = a - b
+echo a, b
+
+user = "Ada"
+user += " Lovelace"
+echo user

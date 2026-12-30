@@ -1,0 +1,75 @@
+# ===========================================================================
+# 05_functions.chron
+# Named functions, a stateful closure that remembers its birth scope,
+# anonymous lambdas passed to map/filter, and reduce - a guild score calculator.
+# ===========================================================================
+
+# Raw quest scores earned by the guild.
+quests = [88, 42, 95, 67, 100, 58, 73, 91]
+
+# A named function that turns an average score into a letter grade.
+func letter_grade(score) {
+    if score >= 90 {
+        return "S"
+    } else if score >= 80 {
+        return "A"
+    } else if score >= 70 {
+        return "B"
+    } else if score >= 60 {
+        return "C"
+    } else {
+        return "D"
+    }
+}
+
+# make_scorebook is a named function whose returned lambda is a closure:
+# it keeps using player, total and count from the scope where it was born,
+# and those variables survive and accumulate across every call.
+func make_scorebook(player) {
+    total = 0
+    count = 0
+    return func(points) {
+        total = total + points
+        count = count + 1
+        return "  " + player + " quest " + str(count) + ": +" + str(points) + " -> running total " + str(total)
+    }
+}
+
+echo "=============================================="
+echo " Chronicle Functions: Guild Score Calculator"
+echo "=============================================="
+echo "Raw quest scores:", quests
+
+# Anonymous lambdas are passed straight into map and filter.
+curved = map(quests, func(s) { return min(100, s + 5) })
+echo "After a +5 curve (capped at 100):", curved
+
+passing = filter(curved, func(s) { return s >= 60 })
+echo "Passing scores (60 or more):", passing
+
+# The closure logs each passing score and keeps its own running total.
+echo
+echo "Aria's closure-powered scorebook:"
+book = make_scorebook("Aria")
+for score in passing {
+    echo book(score)
+}
+
+# reduce folds the same list down to one number with an anonymous lambda.
+total = reduce(passing, func(acc, s) { return acc + s }, 0)
+average = total / len(passing)
+
+echo
+echo "reduce() total:", total
+echo "Average:", average, "-> grade", letter_grade(average)
+
+assert(curved == [93, 47, 100, 72, 100, 63, 78, 96])
+assert(passing == [93, 100, 72, 100, 63, 78, 96])
+assert(total == 602)
+assert(average == 86)
+assert(letter_grade(95) == "S")
+assert(letter_grade(86) == "A")
+assert(letter_grade(72) == "B")
+assert(letter_grade(63) == "C")
+assert(letter_grade(40) == "D")
+echo "All function and closure checks passed."

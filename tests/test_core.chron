@@ -1,0 +1,176 @@
+# ===========================================================================
+# Chronicle self-check suite.
+# Runs on the Python bootstrap seed AND on the compiled chronicle.exe.
+# Every assertion must hold; a failure aborts with a message and non-zero exit.
+# ===========================================================================
+
+# ---- arithmetic ----
+assert(1 + 2 == 3, "add")
+assert(10 - 4 == 6, "subtract")
+assert(3 * 4 == 12, "multiply")
+assert(7 / 2 == 3.5, "divide")
+assert(7 % 3 == 1, "modulo")
+assert(-5 + 10 == 5, "unary minus")
+assert(2 * 3 + 4 == 10, "operator precedence")
+assert((2 + 3) * 4 == 20, "parentheses")
+
+# ---- strings ----
+assert("a" + "b" == "ab", "string concat")
+assert(len("hello") == 5, "string length")
+assert(upper("abc") == "ABC", "upper")
+assert(lower("ABC") == "abc", "lower")
+assert(trim("  x ") == "x", "trim")
+assert(contains("hello", "ell"), "string contains")
+assert(starts_with("hello", "he"), "starts_with")
+assert(ends_with("hello", "lo"), "ends_with")
+assert(split("a,b,c", ",") == ["a", "b", "c"], "split")
+assert(join(["a", "b"], "-") == "a-b", "join")
+assert(replace("foo", "o", "0") == "f00", "replace")
+assert("ab" * 3 == "ababab", "string repeat")
+assert(ord("A") == 65, "ord")
+assert(chr(66) == "B", "chr")
+
+# ---- booleans / logic ----
+assert(true and true, "and true")
+assert(not false, "not false")
+assert(1 == 1 and 2 != 3, "equality")
+assert(true != 1, "booleans are not numbers")
+assert(1 < 2 and 3 >= 3, "comparisons")
+assert((false or 0 or "x") == "x", "or returns first truthy value")
+assert((1 and 2) == 2, "and returns last value")
+
+# ---- lists ----
+xs = [10, 20, 30]
+assert(len(xs) == 3, "list length")
+assert(xs[0] == 10 and xs[2] == 30, "list indexing")
+assert(xs[-1] == 30, "negative list index")
+xs = append(xs, 40)
+assert(xs[3] == 40 and len(xs) == 4, "append")
+assert(prepend([2, 3], 1) == [1, 2, 3], "prepend")
+assert(concat([1], [2]) == [1, 2], "concat")
+assert(slice([1, 2, 3, 4], 1, 3) == [2, 3], "slice")
+assert(reverse([1, 2, 3]) == [3, 2, 1], "reverse")
+assert(sort([3, 1, 2]) == [1, 2, 3], "sort")
+assert(contains([1, 2, 3], 2), "list contains")
+assert(range(3) == [0, 1, 2], "range one arg")
+assert(range(2, 5) == [2, 3, 4], "range two args")
+assert(range(0, 10, 2) == [0, 2, 4, 6, 8], "range three args")
+
+# ---- copy-on-write index assignment + history ----
+cart = ["a", "b", "c"]
+cart[0] = "z"
+assert(cart == ["z", "b", "c"], "index assignment")
+assert(cart@1 == ["a", "b", "c"], "index assignment is a new revision")
+
+grid = [[1, 2], [3, 4]]
+grid[0][1] = 99
+assert(grid == [[1, 99], [3, 4]], "nested index assignment")
+
+# ---- maps ----
+m = {name: "Ada", age: 36}
+assert(m["name"] == "Ada", "map literal and index")
+assert(get(m, "age") == 36, "get")
+assert(get(m, "missing", 7) == 7, "get default")
+m = put(m, "city", "London")
+assert(m["city"] == "London", "put")
+assert(len(keys(m)) == 3, "keys")
+assert(contains(values(m), "Ada"), "values")
+assert(contains(m, "name"), "map membership is by key")
+
+# ---- functions / recursion / closures / higher order ----
+func add(a, b) { return a + b }
+assert(add(2, 3) == 5, "function call")
+
+func fact(n) {
+    if n <= 1 { return 1 }
+    return n * fact(n - 1)
+}
+assert(fact(5) == 120, "recursion")
+
+assert(map([1, 2, 3], func(x) { return x * x }) == [1, 4, 9], "map")
+assert(filter([1, 2, 3, 4], func(x) { return x % 2 == 0 }) == [2, 4], "filter")
+assert(reduce([1, 2, 3, 4], func(a, b) { return a + b }, 0) == 10, "reduce")
+
+func make_adder(base) {
+    return func(x) { return x + base }
+}
+add10 = make_adder(10)
+assert(add10(5) == 15, "closure captures its birth scope")
+
+# ---- control flow ----
+total = 0
+for i in range(1, 5) { total = total + i }
+assert(total == 10, "for loop")
+
+count = 0
+while count < 3 { count = count + 1 }
+assert(count == 3, "while loop")
+
+picked = []
+for i in range(6) {
+    if i == 2 { continue }
+    if i == 5 { break }
+    picked = append(picked, i)
+}
+assert(picked == [0, 1, 3, 4], "break and continue")
+
+# ---- builders ----
+b = builder()
+push(b, "a")
+push(b, "b")
+assert(len(b) == 2, "builder length")
+assert(b[0] == "a", "builder indexing")
+assert(items(b) == ["a", "b"], "items snapshot")
+
+# ---- math / conversion / reflection ----
+assert(abs(-3) == 3, "abs")
+assert(floor(3.7) == 3, "floor")
+assert(ceil(3.2) == 4, "ceil")
+assert(round(3.5) == 4 or round(2.5) == 2, "round")
+assert(sqrt(16) == 4, "sqrt")
+assert(pow(2, 10) == 1024, "pow")
+assert(min(3, 1, 2) == 1, "min")
+assert(max([3, 1, 2]) == 3, "max on list")
+assert(num("42") == 42, "num int")
+assert(num("3.5") == 3.5, "num float")
+assert(str(1 + 1) == "2", "str")
+assert(type(1) == "number", "type number")
+assert(type("x") == "string", "type string")
+assert(type(true) == "boolean", "type boolean")
+assert(type(null) == "null", "type null")
+assert(type([]) == "list", "type list")
+assert(type({}) == "map", "type map")
+assert(type(func() {}) == "function", "type function")
+assert(type(arguments) == "list", "arguments global")
+
+# ---- the signature feature: chronicles, rewind, freeze/restore ----
+x = 1
+x = 2
+x = 3
+assert(x@0 == 3, "x@0 is current")
+assert(x@1 == 2, "x@1 is previous")
+assert(x@2 == 1, "x@2 is oldest")
+assert(x ago 1 == 2, "'ago' operator")
+assert(history(x) == [1, 2, 3], "history list")
+
+rewind x by 1
+assert(x == 2, "rewind changes current value")
+assert(history(x) == [1, 2], "rewind truncates history")
+
+y = 10
+y = 20
+rewind y by 1
+assert(y == 10, "rewind one revision")
+rewind y by 1
+# y is now fully erased by design; it must not be referenced again.
+
+z = 1
+z = 2
+checkpoint = freeze()
+z = 99
+assert(z == 99, "value before restore")
+restore(checkpoint)
+assert(z == 2, "restore rolls the global timeline back")
+assert(history(z) == [1, 2], "restored history")
+
+echo "ALL CHRONICLE TESTS PASSED"

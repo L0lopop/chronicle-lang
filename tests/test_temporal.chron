@@ -1,0 +1,369 @@
+# ===========================================================================
+# Chronicle temporal test suite.
+# Focus: chronicles, @/ago reads, history(), rewind, freeze/restore and the
+# copy-on-write history of collections, including function/block scope and
+# loops. Every path here is a success path; a failure aborts with a message.
+# Runs on the Python bootstrap seed (and the compiled chronicle.exe).
+# ===========================================================================
+
+# ---- basic revision reads: x@0, x@1, ... and x ago n ----
+x = 1
+x = 2
+x = 3
+assert(x@0 == 3, "x@0 is the current value")
+assert(x@1 == 2, "x@1 is one revision back")
+assert(x@2 == 1, "x@2 is the oldest revision")
+assert(x ago 1 == 2, "x ago 1 equals x@1")
+assert(x ago 2 == 1, "x ago 2 equals x@2")
+assert(history(x) == [1, 2, 3], "history(x) is the exact chronicle")
+assert(len(history(x)) == 3, "history length")
+
+seq = 10
+seq = 20
+seq = 30
+seq = 40
+seq = 50
+assert(seq@0 == 50, "seq current")
+assert(seq@1 == 40, "seq one back")
+assert(seq@2 == 30, "seq two back")
+assert(seq@3 == 20, "seq three back")
+assert(seq@4 == 10, "seq oldest")
+assert(seq ago 0 == 50, "ago zero is current")
+assert(seq ago 3 == 20, "ago three")
+assert(history(seq) == [10, 20, 30, 40, 50], "seq exact history")
+
+expected = [50, 40, 30, 20, 10]
+for j in range(5) {
+    assert(seq@j == expected[j], "offset table in a loop")
+    assert(seq ago j == expected[j], "ago table in a loop")
+}
+
+# ---- chronicles work for every value type, and compound assignment appends ----
+word = "a"
+word = "ab"
+word = "abc"
+assert(word@2 == "a", "oldest string revision")
+assert(word@1 == "ab", "middle string revision")
+assert(history(word) == ["a", "ab", "abc"], "string history")
+
+flag = false
+flag = true
+assert(flag@1 == false, "old boolean revision")
+assert(flag@0 == true, "current boolean revision")
+assert(history(flag) == [false, true], "boolean history")
+
+cnt = 1
+cnt += 2
+cnt += 10
+cnt *= 2
+assert(cnt == 26, "compound assignment result")
+assert(cnt@1 == 13, "compound one revision back")
+assert(cnt@3 == 1, "compound oldest revision")
+assert(history(cnt) == [1, 3, 13, 26], "compound assignment history")
+
+# ---- rewind by 1: current value and history after every step ----
+cut = 1
+cut = 2
+cut = 3
+rewind cut by 1
+assert(cut == 2, "rewind by 1 current")
+assert(cut@0 == 2 and cut@1 == 1, "rewound offsets")
+assert(history(cut) == [1, 2], "rewind by 1 history")
+cut = 9
+assert(cut == 9, "new assignment after rewind")
+assert(history(cut) == [1, 2, 9], "new assignment appends onto truncated chronicle")
+assert(cut@1 == 2 and cut@2 == 1, "older revisions survive the append")
+cut = 10
+assert(history(cut) == [1, 2, 9, 10], "continued append after rewind")
+
+# ---- rewind by larger amounts, checking after each rewind ----
+rw = 1
+rw = 2
+rw = 3
+rw = 4
+rw = 5
+assert(rw == 5 and history(rw) == [1, 2, 3, 4, 5], "rw starting state")
+rewind rw by 1
+assert(rw == 4, "rw after rewind 1 current")
+assert(rw@3 == 1, "rw oldest after rewind 1")
+assert(history(rw) == [1, 2, 3, 4], "rw after rewind 1 history")
+rewind rw by 2
+assert(rw == 2, "rw after rewind 2 current")
+assert(rw@1 == 1, "rw oldest after rewind 2")
+assert(history(rw) == [1, 2], "rw after rewind 2 history")
+rewind rw by 1
+assert(rw == 1, "rw after final rewind current")
+assert(history(rw) == [1], "rw after final rewind history")
+
+# ---- rewind amount can be a variable ----
+jump = 100
+jump = 200
+jump = 300
+jump = 400
+back = 2
+rewind jump by back
+assert(jump == 200, "rewind by variable amount current")
+assert(history(jump) == [100, 200], "rewind by variable amount history")
+
+# ---- rewinding every revision removes the binding; a later assignment restarts it ----
+gone = 7
+gone = 8
+gone = 9
+rewind gone by 3
+gone = 70
+assert(gone == 70, "binding usable after full rewind and reassign")
+assert(history(gone) == [70], "fresh chronicle after full rewind")
+
+# ---- copy-on-write lists: the past revision stays intact ----
+cart = ["a", "b", "c"]
+cart[0] = "z"
+assert(cart == ["z", "b", "c"], "list index assignment current")
+assert(cart@1 == ["a", "b", "c"], "list previous revision intact")
+assert((cart@1)[0] == "a", "index into a past list revision")
+assert(history(cart) == [["a", "b", "c"], ["z", "b", "c"]], "list COW history")
+assert(len(history(cart)) == 2, "list COW revision count")
+
+bag = [1, 2, 3]
+bag[0] = 10
+bag[1] = 20
+assert(bag == [10, 20, 3], "two index edits current")
+assert(bag@1 == [10, 2, 3], "one revision ago after second edit")
+assert(bag@2 == [1, 2, 3], "oldest revision after two edits")
+assert((bag@2)[1] == 2, "element of oldest list revision")
+assert(history(bag) == [[1, 2, 3], [10, 2, 3], [10, 20, 3]], "multi-edit list history")
+
+# ---- nested list index assignment is copy-on-write all the way down ----
+grid = [[1, 2], [3, 4]]
+grid[0][1] = 99
+assert(grid == [[1, 99], [3, 4]], "nested index assignment current")
+assert(grid[0][1] == 99, "nested element read")
+assert((grid@1)[0][1] == 2, "nested element in past revision intact")
+assert(grid@1 == [[1, 2], [3, 4]], "nested list previous revision intact")
+assert(history(grid) == [[[1, 2], [3, 4]], [[1, 99], [3, 4]]], "nested list history")
+
+# ---- copy-on-write maps ----
+bagm = {a: 1, b: 2}
+bagm["a"] = 10
+assert(bagm == {a: 10, b: 2}, "map index assignment current")
+assert(bagm.a == 10, "map dot read after edit")
+assert(bagm@1 == {a: 1, b: 2}, "map previous revision intact")
+assert((bagm@1).a == 1, "field of past map revision")
+assert(history(bagm) == [{a: 1, b: 2}, {a: 10, b: 2}], "map COW history")
+
+mm = {x: 1}
+mm["y"] = 2
+assert(mm == {x: 1, y: 2}, "map insertion via index")
+assert(mm@1 == {x: 1}, "map before insertion intact")
+
+# ---- nested map index assignment history ----
+cfg = {db: {host: "local", port: 5432}, debug: true}
+cfg.db.host = "prod"
+cfg["debug"] = false
+assert(cfg.db.host == "prod", "nested map current host")
+assert(cfg.debug == false, "nested map current debug")
+assert((cfg@2).db.host == "local", "oldest nested host intact")
+assert((cfg@2).debug == true, "oldest debug intact")
+assert((cfg@1).db.host == "prod", "middle revision host")
+assert((cfg@1).debug == true, "middle revision debug")
+assert(cfg == {db: {host: "prod", port: 5432}, debug: false}, "nested map current exact")
+
+# ---- function-local chronicles: every call gets its own timeline ----
+func trace3(seed) {
+    c = seed
+    c = c + 1
+    c = c + 1
+    return history(c)
+}
+assert(trace3(0) == [0, 1, 2], "local chronicle first call")
+assert(trace3(5) == [5, 6, 7], "local chronicle second call")
+assert(trace3(0) == [0, 1, 2], "repeated call has no leftover state")
+
+func span(n) {
+    v = n
+    v = n * 2
+    v = n * 3
+    return v@2 + v@1 + v@0
+}
+assert(span(1) == 6, "temporal arithmetic inside function")
+assert(span(4) == 24, "temporal arithmetic with another argument")
+
+func rewind_local() {
+    r = 1
+    r = 2
+    r = 3
+    r = 4
+    rewind r by 2
+    r = 40
+    return history(r)
+}
+assert(rewind_local() == [1, 2, 40], "rewind and append inside function")
+assert(rewind_local() == [1, 2, 40], "function local rewind repeats cleanly")
+
+func param_time(p) {
+    p = p + 10
+    p = p + 10
+    return [p@2, p@1, p@0]
+}
+assert(param_time(0) == [0, 10, 20], "parameter chronicle")
+assert(param_time(5) == [5, 15, 25], "parameter chronicle per call")
+
+func old_sum(a, b, c) {
+    z = a
+    z = b
+    z = c
+    total = 0
+    for idx in range(3) {
+        total = total + z@idx
+    }
+    return total
+}
+assert(old_sum(1, 2, 3) == 6, "temporal reads inside a function loop")
+assert(old_sum(10, 20, 30) == 60, "function loop temporal per call")
+
+# ---- block-scope chronicles ----
+outer = 1
+outer = 2
+{
+    assert(outer@1 == 1, "outer temporal visible inside block")
+    outer = 3
+    inner = 5
+    inner = 6
+    inner = 7
+    assert(inner@2 == 5, "block local oldest")
+    assert(inner@1 == 6, "block local middle")
+    assert(history(inner) == [5, 6, 7], "block local history")
+    rewind inner by 1
+    assert(inner == 6, "block rewind current")
+    assert(history(inner) == [5, 6], "block rewind history")
+    inner = 70
+    assert(history(inner) == [5, 6, 70], "block append after rewind")
+}
+assert(outer == 3, "block assignment updates outer variable")
+assert(history(outer) == [1, 2, 3], "outer history gains block revision")
+
+# ---- temporal values in arithmetic, conditions and loops ----
+arc = 2
+arc = 5
+arc = 9
+assert(arc@0 - arc@1 == 4, "temporal subtraction")
+assert(arc@1 + arc@2 == 7, "temporal addition")
+assert(arc@0 * arc@2 == 18, "temporal multiplication")
+assert(arc@0 + arc@1 + arc@2 == 16, "sum of revisions")
+assert(arc@0 / arc@2 == 4.5, "temporal division")
+assert(type(arc@1) == "number", "temporal read keeps type")
+assert(str(arc@2) == "2", "temporal read converts to string")
+
+choice = 1
+choice = 2
+choice = 3
+picked = 0
+if choice@1 == 2 { picked = picked + 10 }
+if choice@2 == 1 { picked = picked + 5 }
+assert(picked == 15, "temporal reads drive if conditions")
+
+nums = 1
+nums = 4
+nums = 9
+nums = 16
+hs = 0
+for rev in history(nums) {
+    hs = hs + rev
+}
+assert(hs == 30, "iterate exact history list")
+assert(len(history(nums)) == 4, "iterated history length")
+
+dyn = 100
+dyn = 200
+dyn = 300
+dyn = 400
+offs = [400, 300, 200, 100]
+for j in range(4) {
+    assert(dyn@j == offs[j], "dynamic offset table")
+    assert(dyn ago j == offs[j], "dynamic ago table")
+}
+k = 1
+assert(dyn@k == 300, "offset from a variable")
+assert(dyn ago k == 300, "ago offset from a variable")
+assert(dyn@(k + 1) == 200, "offset from arithmetic")
+assert(dyn@(k + 2) == 100, "offset from addition reaching oldest")
+k = 2
+assert(dyn@k == 200, "variable offset changed")
+assert(dyn@(k + 1) == 100, "arithmetic offset with new k")
+
+# ---- rewind inside a bounded for-loop, acting on a non-counter variable ----
+acc = 0
+for i in range(1, 5) {
+    acc = acc + i
+    if i == 3 {
+        rewind acc by 1
+    }
+}
+assert(acc == 7, "for-loop rewind final value")
+assert(history(acc) == [0, 1, 3, 7], "for-loop rewind history")
+
+# ---- rewind inside a bounded while-loop (counter guarantees termination) ----
+guard = 0
+trail = "a"
+while guard < 4 {
+    guard = guard + 1
+    trail = trail + str(guard)
+    if guard == 2 {
+        rewind trail by 1
+    }
+}
+assert(guard == 4, "while counter still advances")
+assert(trail == "a134", "while-loop rewind string value")
+assert(history(trail) == ["a", "a1", "a13", "a134"], "while-loop rewind history")
+
+# ---- freeze / restore: mutate after freeze, then check value and history ----
+time_v = 1
+time_v = 2
+time_v = 3
+moment_one = freeze()
+time_v = 4
+time_v = 5
+assert(time_v == 5, "mutated before first restore")
+assert(history(time_v) == [1, 2, 3, 4, 5], "mutated history before restore")
+restore(moment_one)
+assert(time_v == 3, "first restore current value")
+assert(time_v@1 == 2 and time_v@2 == 1, "first restore temporal reads")
+assert(history(time_v) == [1, 2, 3], "first restore history")
+
+# ---- a second freeze taken AFTER the first restore, then restored to ----
+time_v = 30
+time_v = 31
+moment_two = freeze()
+assert(history(time_v) == [1, 2, 3, 30, 31], "second freeze captures continued timeline")
+time_v = 999
+assert(history(time_v) == [1, 2, 3, 30, 31, 999], "mutation after second freeze")
+restore(moment_two)
+assert(time_v == 31, "second restore current value")
+assert(time_v@1 == 30, "second restore one revision back")
+assert(time_v@4 == 1, "second restore oldest revision")
+assert(history(time_v) == [1, 2, 3, 30, 31], "second restore history")
+
+# ---- restore rolls the WHOLE global timeline back, several variables at once ----
+fa = "alpha"
+fb = [1, 2]
+fc = {k: 1}
+moment_multi = freeze()
+fa = "beta"
+fb[0] = 99
+fc.k = 2
+fd = "born after the freeze"
+restore(moment_multi)
+assert(fa == "alpha", "string rolled back")
+assert(fb == [1, 2], "list rolled back")
+assert(fc == {k: 1}, "map rolled back")
+assert(history(fb) == [[1, 2]], "list history rolled back")
+assert(history(fc) == [{k: 1}], "map history rolled back")
+
+# ---- the timeline keeps recording new revisions after a restore ----
+fresh = 1
+fresh = 2
+assert(history(fresh) == [1, 2], "brand new chronicle after restore")
+time_v = 32
+assert(time_v == 32, "append current after restore")
+assert(history(time_v) == [1, 2, 3, 30, 31, 32], "append history after restore")
+
+echo "TEMPORAL TESTS PASSED"

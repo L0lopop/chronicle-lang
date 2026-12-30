@@ -1,0 +1,82 @@
+# ===========================================================================
+# b_strings.chron - bulk string build / split / replace / upper benchmark.
+#
+# Builds 8,000 tokens with a mutable builder (one chronicle revision),
+# joins them with commas, then runs several split, replace and upper
+# passes. Every intermediate list and string is consumed by a length,
+# an indexed lookup or a checksum fold, so the work cannot simply be
+# discarded. Only scalar lengths and checksums are printed; the large
+# strings/lists are never echoed. Exact checksums are asserted.
+# ===========================================================================
+
+token_count = 8000
+modulus = 1000000007
+
+token_builder = builder()
+for i in range(token_count) {
+    push(token_builder, "tok" + str(i))
+}
+tokens = items(token_builder)
+
+original = join(tokens, ",")
+
+first_parts = split(original, ",")
+
+step1 = replace(original, "tok", "item")
+step2 = replace(step1, "item", "entry")
+upper_text = upper(step2)
+upper_parts = split(upper_text, ",")
+
+final_text = replace(upper_text, "ENTRY", "TOKEN")
+final_tokens = split(final_text, ",")
+
+first_checksum = reduce(
+    first_parts,
+    func(acc, s) { return (acc * 31 + len(s)) % modulus },
+    0
+)
+upper_checksum = reduce(
+    upper_parts,
+    func(acc, s) { return (acc * 37 + len(s)) % modulus },
+    0
+)
+token_checksum = reduce(
+    final_tokens,
+    func(acc, s) { return (acc * 131 + len(s)) % modulus },
+    0
+)
+
+char_checksum = 0
+for ch in final_text {
+    char_checksum = (char_checksum * 31 + ord(ch)) % modulus
+}
+
+echo "token_count", token_count
+echo "original_len", len(original)
+echo "first_split", len(first_parts)
+echo "upper_len", len(upper_text)
+echo "upper_split", len(upper_parts)
+echo "final_len", len(final_text)
+echo "final_split", len(final_tokens)
+echo "first_checksum", first_checksum
+echo "upper_checksum", upper_checksum
+echo "token_checksum", token_checksum
+echo "char_checksum", char_checksum
+
+assert(len(tokens) == token_count, "builder produced token_count tokens")
+assert(len(first_parts) == token_count, "first split recovers every token")
+assert(len(upper_parts) == token_count, "upper split keeps token count")
+assert(len(final_tokens) == token_count, "final split keeps token count")
+assert(first_parts[0] == "tok0", "first original token round-trips")
+assert(first_parts[token_count - 1] == "tok7999", "last original token round-trips")
+assert(upper_parts[0] == "ENTRY0", "upper pass produces ENTRY prefix")
+assert(final_tokens[0] == "TOKEN0", "final replace produces TOKEN prefix")
+assert(final_tokens[token_count - 1] == "TOKEN7999", "last final token round-trips")
+assert(len(step1) == len(original) + token_count, "tok(3) -> item(4) adds one char each")
+assert(len(upper_text) == len(original) + 2 * token_count, "tok(3) -> ENTRY(5) adds two chars each")
+assert(len(final_text) == len(upper_text), "ENTRY(5) -> TOKEN(5) preserves length")
+assert(first_checksum == 505425056, "first split checksum is stable")
+assert(upper_checksum == 769238001, "upper split checksum is stable")
+assert(token_checksum == 256379910, "final token checksum is stable")
+assert(char_checksum == 582546608, "character checksum is stable")
+echo "BENCH OK strings"

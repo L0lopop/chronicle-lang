@@ -1,0 +1,62 @@
+# demo.chron -- target program interpreted by selfhost/chronicle.chron
+# Exercises arithmetic, variables, a loop, a function, list/map,
+# higher-order helpers and the time-travel (chronicle) features.
+
+echo "== Chronicle self-host demo =="
+
+# arithmetic and variables
+a = 7
+b = 3
+echo "arith:", a + b, a * b, a / 2, a % b
+
+# list and map
+xs = [1, 2, 3]
+xs = append(xs, 4)
+person = {name: "Ada", role: "engineer"}
+echo "list:", xs
+echo "map:", person["name"], person.role
+
+# function + for loop
+func sum_to(n) {
+    total = 0
+    for i in range(1, n + 1) {
+        total = total + i
+    }
+    return total
+}
+echo "sum_to(10):", sum_to(10)
+
+# while with break and continue
+evens = []
+k = 0
+while k < 10 {
+    k = k + 1
+    if k % 2 == 1 {
+        continue
+    }
+    if k > 8 {
+        break
+    }
+    evens = append(evens, k)
+}
+echo "evens:", evens
+
+# temporal / chronicle features
+score = 10
+score = 20
+score = 30
+echo "score now:", score, "one ago:", score@1, "oldest:", score@2
+echo "history:", history(score)
+rewind score by 1
+echo "after rewind:", score, history(score)
+
+# higher-order functions
+nums = [1, 2, 3, 4]
+doubled = map(nums, func(x) { return x * 2 })
+echo "doubled:", doubled
+
+# string helpers
+words = split("one,two,three", ",")
+echo "words:", words, "joined:", join(words, "|")
+
+echo "DEMO DONE"

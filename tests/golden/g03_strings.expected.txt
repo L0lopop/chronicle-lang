@@ -1,0 +1,14 @@
+Hello, Ada!
+5
+ADA
+chronicle
+spaced
+1 two 1
+["a", "b", "c"]
+x-y-z
+true
+true
+true
+edcba
+65
+B

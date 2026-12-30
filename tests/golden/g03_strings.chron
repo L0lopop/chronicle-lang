@@ -1,0 +1,17 @@
+# g03_strings.chron - string literals, concatenation and string builtins.
+greeting = "Hello"
+name = "Ada"
+echo greeting + ", " + name + "!"
+echo len(greeting)
+echo upper(name)
+echo lower("CHRONICLE")
+echo trim("  spaced  ")
+echo replace("one two one", "one", "1")
+echo split("a,b,c", ",")
+echo join(["x", "y", "z"], "-")
+echo contains("chronicle", "chron")
+echo starts_with("chronicle", "chr")
+echo ends_with("chronicle", "cle")
+echo reverse("abcde")
+echo ord("A")
+echo chr(66)

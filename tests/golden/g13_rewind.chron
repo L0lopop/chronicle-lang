@@ -1,0 +1,23 @@
+# g13_rewind.chron - rewind erases recent revisions from a variable's chronicle.
+x = 10
+x = 20
+x = 30
+x = 40
+echo history(x)
+rewind x by 1
+echo x
+echo history(x)
+rewind x by 2
+echo x
+echo history(x)
+x = 100
+echo x
+echo history(x)
+
+word = "a"
+word = "b"
+word = "c"
+word = "d"
+rewind word by 2
+echo word
+echo history(word)

@@ -1,0 +1,45 @@
+# g07_if_else.chron - if / else if / else chains and boolean logic.
+score = 72
+if score >= 90 {
+  echo "grade A"
+} else if score >= 70 {
+  echo "grade B"
+} else if score >= 60 {
+  echo "grade C"
+} else {
+  echo "grade D"
+}
+
+temp = 5
+if temp > 30 {
+  echo "hot"
+} else if temp > 10 {
+  echo "mild"
+} else {
+  echo "cold"
+}
+
+n = 4
+if n % 2 == 0 {
+  echo "even"
+} else {
+  echo "odd"
+}
+
+age = 20
+if age >= 18 and age < 65 {
+  echo "adult"
+} else {
+  echo "other"
+}
+
+if true {
+  echo "yes"
+} else {
+  echo "no"
+}
+
+echo 1 < 2 and 3 > 2
+echo false or true
+echo not false
+echo 1 == 1 and 2 == 3

@@ -1,0 +1,60 @@
+# ===========================================================================
+# 02 - Variables, Types and Arithmetic
+#
+# Variables store values under a name, and every value has a type. This
+# example covers numbers and arithmetic, strings and concatenation, booleans
+# and null, the str() and type() helpers, and updating a variable with +=.
+# ===========================================================================
+
+# ---- Numbers: integers and decimals share the single "number" type ----
+year = 2026
+temperature = 21.5
+echo "year:", year, "| type:", type(year)
+echo "temperature:", temperature, "| type:", type(temperature)
+echo "year + 10:", year + 10
+echo "7 / 2:", 7 / 2
+echo "7 % 2:", 7 % 2
+echo "pow(2, 8):", pow(2, 8)
+
+# ---- Strings: text between quotes; + joins two strings ----
+first = "Ada"
+last = "Lovelace"
+full = first + " " + last
+echo "full name:", full, "| type:", type(full)
+echo "upper:", upper(full)
+echo "length:", len(full)
+echo "greeting:", "Hello, " + first + "!"
+
+# str() converts a value to text. It is needed before concatenating a number
+# into a string, because + will not mix a string and a number directly.
+echo "Next year is " + str(year + 1) + " and the temperature is " + str(temperature) + " C."
+
+# ---- Booleans: true and false, combined with and / or / not ----
+warm = true
+raining = false
+echo "warm:", warm, "| type:", type(warm)
+echo "warm and raining:", warm and raining
+echo "warm or raining:", warm or raining
+echo "not raining:", not raining
+
+# ---- null is the special "no value" value ----
+nothing = null
+echo "nothing:", nothing, "| type:", type(nothing)
+
+# ---- Updating variables: += adds in place; -= and *= work as well ----
+score = 0
+echo "score start:", score
+score += 10
+score += 5
+score -= 2
+echo "after +10, +5, -2:", score
+score *= 2
+echo "after *= 2:", score
+
+# += also appends to a string.
+tag = "chronicle"
+tag += "!"
+echo "tag:", tag
+
+echo
+echo "Variables and types complete. Next: 03_time_travel.chron"

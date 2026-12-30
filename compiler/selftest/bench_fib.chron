@@ -1,0 +1,11 @@
+# bench_fib.chron -- heavier recursion benchmark for native vs host timing.
+# Naive exponential fib; the result is printed so the work cannot be dropped.
+
+func fib(n) {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+echo "fib(28) = " + str(fib(28))

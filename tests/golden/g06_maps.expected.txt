@@ -1,0 +1,14 @@
+{"name": "Ada", "age": 36, "city": "London"}
+Ada
+36
+London
+3
+["name", "age", "city"]
+["Ada", 36, "London"]
+Ada
+engineer
+{"name": "Ada", "age": 36, "city": "London", "job": "engineer"}
+engineer
+{"a": 1, "b": 2, "c": 3}
+{"a": 1, "b": 2}
+true
