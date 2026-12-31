@@ -1,0 +1,1985 @@
+# ===========================================================================
+# machinec.chron -- direct x86-64 PE32+ machine-code backend for Chronicle.
+#
+# Written in Chronicle.  Emits a STANDALONE Windows .exe (PE32+ console)
+# directly: no rustc / ml64 / link / gcc and no external assembler/linker.
+#
+# Usage (from project root):
+#   .\target\debug\chronicle.exe compiler\machine\machinec.chron ^
+#       compiler\machine\samples\hello.mch build\machine\hello.exe
+#
+# Supported subset (tiers):
+#   Tier 0: echo "string"; PE imports (GetStdHandle/WriteFile/ExitProcess).
+#   Tier 1: int literals, + - * / %, parentheses, unary -, echo int.
+#   Tier 2: integer variables, assignment, if/else, while, comparisons.
+#
+# The file is one self-contained Chronicle program (no module system).
+# ===========================================================================
+
+func ih_die(msg) {
+    assert(false, "machinec: " + msg)
+}
+
+# ---------------------------------------------------------------------------
+# Small numeric helpers (Chronicle numbers are f64; all our values are ints)
+# ---------------------------------------------------------------------------
+func mc_floor_div(a, b) {
+    return floor(a / b)
+}
+
+func align_up(v, a) {
+    return floor((v + a - 1) / a) * a
+}
+
+# ===========================================================================
+# LEXER (adapted from compiler/chroniclec.chron)
+# ===========================================================================
+LX_SRC = ""
+LX_N = 0
+LX_I = 0
+LX_LINE = 1
+LX_TOKS = []
+
+func lx_peek(off) {
+    j = LX_I + off
+    if j >= LX_N { return "" }
+    return LX_SRC[j]
+}
+
+func lx_advance() {
+    ch = LX_SRC[LX_I]
+    LX_I = LX_I + 1
+    if ch == "\n" { LX_LINE = LX_LINE + 1 }
+    return ch
+}
+
+func lx_emit(kind, value, line) {
+    LX_TOKS = append(LX_TOKS, {kind: kind, value: value, line: line})
+}
+
+func lx_digit(c) {
+    return c >= "0" and c <= "9"
+}
+
+func lx_alpha(c) {
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
+}
+
+func lx_alnum(c) {
+    return lx_alpha(c) or lx_digit(c)
+}
+
+func lx_ws(c) {
+    return c == " " or c == "\t" or c == "\r" or c == "\n"
+}
+
+func lx_keyword(word) {
+    if word == "func" { return "func" }
+    if word == "if" { return "if" }
+    if word == "else" { return "else" }
+    if word == "while" { return "while" }
+    if word == "for" { return "for" }
+    if word == "in" { return "in" }
+    if word == "return" { return "return" }
+    if word == "break" { return "break" }
+    if word == "continue" { return "continue" }
+    if word == "echo" { return "echo" }
+    if word == "true" { return "true" }
+    if word == "false" { return "false" }
+    if word == "null" { return "null" }
+    if word == "and" { return "and" }
+    if word == "or" { return "or" }
+    if word == "not" { return "not" }
+    return ""
+}
+
+func lx_two(t) {
+    if t == "==" { return "==" }
+    if t == "!=" { return "!=" }
+    if t == "<=" { return "<=" }
+    if t == ">=" { return ">=" }
+    if t == "+=" { return "+=" }
+    if t == "-=" { return "-=" }
+    if t == "*=" { return "*=" }
+    if t == "/=" { return "/=" }
+    if t == "&&" { return "and" }
+    if t == "||" { return "or" }
+    return ""
+}
+
+func lx_skip_line() {
+    while LX_I < LX_N and lx_peek(0) != "\n" {
+        LX_I = LX_I + 1
+    }
+}
+
+func lx_block_comment() {
+    LX_I = LX_I + 2
+    while LX_I < LX_N {
+        if lx_peek(0) == "*" and lx_peek(1) == "/" {
+            LX_I = LX_I + 2
+            return
+        }
+        if lx_peek(0) == "\n" { LX_LINE = LX_LINE + 1 }
+        LX_I = LX_I + 1
+    }
+    ih_die("Unterminated block comment")
+}
+
+func lx_number() {
+    start_line = LX_LINE
+    start = LX_I
+    while lx_digit(lx_peek(0)) { LX_I = LX_I + 1 }
+    if lx_peek(0) == "." and lx_digit(lx_peek(1)) {
+        LX_I = LX_I + 1
+        while lx_digit(lx_peek(0)) { LX_I = LX_I + 1 }
+    }
+    text = slice(LX_SRC, start, LX_I)
+    lx_emit("num", num(text), start_line)
+}
+
+func lx_ident() {
+    start_line = LX_LINE
+    start = LX_I
+    while lx_alnum(lx_peek(0)) { LX_I = LX_I + 1 }
+    word = slice(LX_SRC, start, LX_I)
+    kw = lx_keyword(word)
+    if kw == "" {
+        lx_emit("ident", word, start_line)
+    } else {
+        lx_emit(kw, word, start_line)
+    }
+}
+
+func lx_escape(c) {
+    if c == "n" { return "\n" }
+    if c == "t" { return "\t" }
+    if c == "r" { return "\r" }
+    if c == "\\" { return "\\" }
+    if c == "\"" { return "\"" }
+    if c == "'" { return "'" }
+    if c == "0" { return chr(0) }
+    return c
+}
+
+func lx_string(quote) {
+    start_line = LX_LINE
+    LX_I = LX_I + 1
+    buf = builder()
+    while true {
+        c = lx_peek(0)
+        if c == "" { ih_die("Unterminated string literal") }
+        if c == quote {
+            LX_I = LX_I + 1
+            break
+        }
+        if c == "\n" { ih_die("String literal cannot span a line") }
+        if c == "\\" {
+            LX_I = LX_I + 1
+            nxt = lx_peek(0)
+            if nxt == "" { ih_die("Unterminated escape sequence") }
+            LX_I = LX_I + 1
+            push(buf, lx_escape(nxt))
+        } else {
+            push(buf, c)
+            LX_I = LX_I + 1
+        }
+    }
+    lx_emit("str", join(items(buf), ""), start_line)
+}
+
+func lx_raw(quote) {
+    start_line = LX_LINE
+    LX_I = LX_I + 3
+    buf = builder()
+    while LX_I < LX_N {
+        if lx_peek(0) == quote and lx_peek(1) == quote and lx_peek(2) == quote {
+            LX_I = LX_I + 3
+            lx_emit("str", join(items(buf), ""), start_line)
+            return
+        }
+        if lx_peek(0) == "\n" { LX_LINE = LX_LINE + 1 }
+        push(buf, lx_peek(0))
+        LX_I = LX_I + 1
+    }
+    ih_die("Unterminated triple-quoted string")
+}
+
+func lex(src) {
+    LX_SRC = src
+    LX_N = len(src)
+    LX_I = 0
+    LX_LINE = 1
+    LX_TOKS = []
+    while LX_I < LX_N {
+        ch = lx_peek(0)
+        if lx_ws(ch) {
+            lx_advance()
+        } else if ch == "#" {
+            lx_skip_line()
+        } else if ch == "/" and lx_peek(1) == "/" {
+            lx_skip_line()
+        } else if ch == "/" and lx_peek(1) == "*" {
+            lx_block_comment()
+        } else if (ch == "\"" or ch == "'") and lx_peek(1) == ch and lx_peek(2) == ch {
+            lx_raw(ch)
+        } else if lx_digit(ch) {
+            lx_number()
+        } else if lx_alpha(ch) {
+            lx_ident()
+        } else if ch == "\"" or ch == "'" {
+            lx_string(ch)
+        } else {
+            two = slice(LX_SRC, LX_I, LX_I + 2)
+            kind2 = lx_two(two)
+            if kind2 != "" {
+                lx_emit(kind2, two, LX_LINE)
+                LX_I = LX_I + 2
+            } else if contains("+-*/%(){}[],;:.<>=!", ch) {
+                lx_emit(ch, ch, LX_LINE)
+                LX_I = LX_I + 1
+            } else {
+                ih_die("Unexpected character in lexer: " + ch)
+            }
+        }
+    }
+    lx_emit("eof", null, LX_LINE)
+    return LX_TOKS
+}
+
+# ===========================================================================
+# PARSER (adapted from compiler/chroniclec.chron)
+# ===========================================================================
+PA_TP = 0
+
+func pa_pk(off) {
+    j = PA_TP + off
+    if j >= len(LX_TOKS) { return LX_TOKS[len(LX_TOKS) - 1] }
+    return LX_TOKS[j]
+}
+
+func pa_kind() {
+    return pa_pk(0).kind
+}
+
+func pa_adv() {
+    t = LX_TOKS[PA_TP]
+    if PA_TP < len(LX_TOKS) - 1 { PA_TP = PA_TP + 1 }
+    return t
+}
+
+func pa_match(k) {
+    if pa_kind() == k {
+        PA_TP = PA_TP + 1
+        return true
+    }
+    return false
+}
+
+func pa_expect(k, what) {
+    t = pa_pk(0)
+    if t.kind != k {
+        ih_die("Parse error: expected " + what + " (" + k + ") but found " + t.kind)
+    }
+    return pa_adv()
+}
+
+func pa_is_cmp(k) {
+    return k == "==" or k == "!=" or k == "<=" or k == ">=" or k == "<" or k == ">"
+}
+
+func parse_program() {
+    stmts = builder()
+    while pa_kind() != "eof" {
+        if pa_match(";") { continue }
+        push(stmts, parse_stmt())
+        pa_match(";")
+    }
+    return {kind: "program", stmts: items(stmts)}
+}
+
+func parse_block() {
+    pa_expect("{", "block open")
+    stmts = builder()
+    while pa_kind() != "}" and pa_kind() != "eof" {
+        if pa_match(";") { continue }
+        push(stmts, parse_stmt())
+        pa_match(";")
+    }
+    pa_expect("}", "block close")
+    return {kind: "block", stmts: items(stmts)}
+}
+
+func parse_params() {
+    pa_expect("(", "parameter list")
+    params = builder()
+    if pa_kind() != ")" {
+        push(params, pa_expect("ident", "parameter name").value)
+        while pa_match(",") {
+            push(params, pa_expect("ident", "parameter name").value)
+        }
+    }
+    pa_expect(")", "parameter list close")
+    return items(params)
+}
+
+func parse_func_decl() {
+    pa_adv()
+    name = pa_expect("ident", "function name").value
+    params = parse_params()
+    body = parse_block()
+    return {kind: "fdecl", name: name, params: params, body: body}
+}
+
+func parse_if() {
+    pa_adv()
+    branches = builder()
+    cond = parse_expr()
+    then_body = parse_block()
+    push(branches, [cond, then_body])
+    else_body = null
+    while pa_match("else") {
+        if pa_match("if") {
+            c2 = parse_expr()
+            b2 = parse_block()
+            push(branches, [c2, b2])
+        } else {
+            else_body = parse_block()
+            break
+        }
+    }
+    return {kind: "if", branches: items(branches), els: else_body}
+}
+
+func parse_while() {
+    pa_adv()
+    cond = parse_expr()
+    body = parse_block()
+    return {kind: "while", cond: cond, body: body}
+}
+
+func parse_return() {
+    kw = pa_adv()
+    has = false
+    value = null
+    same_line = pa_pk(0).line == kw.line
+    if same_line and pa_kind() != "}" and pa_kind() != "eof" and pa_kind() != ";" {
+        value = parse_expr()
+        has = true
+    }
+    return {kind: "return", value: value, has: has}
+}
+
+func parse_echo() {
+    kw = pa_adv()
+    vals = builder()
+    same_line = pa_pk(0).line == kw.line
+    if same_line and pa_kind() != "}" and pa_kind() != "eof" and pa_kind() != ";" {
+        push(vals, parse_expr())
+        while pa_match(",") {
+            if pa_kind() == "}" or pa_kind() == "eof" or pa_kind() == ";" { break }
+            push(vals, parse_expr())
+        }
+    }
+    return {kind: "echo", vals: items(vals)}
+}
+
+func parse_stmt() {
+    k = pa_kind()
+    if k == "func" { return parse_func_decl() }
+    if k == "if" { return parse_if() }
+    if k == "while" { return parse_while() }
+    if k == "return" { return parse_return() }
+    if k == "break" { pa_adv(); return {kind: "break"} }
+    if k == "continue" { pa_adv(); return {kind: "continue"} }
+    if k == "echo" { return parse_echo() }
+    if k == "{" { return parse_block() }
+    return parse_assign()
+}
+
+func parse_assign() {
+    target = parse_or()
+    k = pa_kind()
+    if k == "=" or k == "+=" or k == "-=" or k == "*=" or k == "/=" {
+        op = pa_adv().kind
+        value = parse_assign()
+        return {kind: "assign", target: target, op: op, value: value}
+    }
+    return target
+}
+
+func parse_expr() {
+    return parse_or()
+}
+
+func parse_or() {
+    left = parse_and()
+    while pa_kind() == "or" {
+        pa_adv()
+        right = parse_and()
+        left = {kind: "bin", op: "or", left: left, right: right}
+    }
+    return left
+}
+
+func parse_and() {
+    left = parse_not()
+    while pa_kind() == "and" {
+        pa_adv()
+        right = parse_not()
+        left = {kind: "bin", op: "and", left: left, right: right}
+    }
+    return left
+}
+
+func parse_not() {
+    if pa_kind() == "not" or pa_kind() == "!" {
+        pa_adv()
+        operand = parse_not()
+        return {kind: "un", op: "not", operand: operand}
+    }
+    return parse_cmp()
+}
+
+func parse_cmp() {
+    left = parse_add()
+    while pa_is_cmp(pa_kind()) {
+        op = pa_adv().kind
+        right = parse_add()
+        left = {kind: "bin", op: op, left: left, right: right}
+    }
+    return left
+}
+
+func parse_add() {
+    left = parse_mul()
+    while pa_kind() == "+" or pa_kind() == "-" {
+        op = pa_adv().kind
+        right = parse_mul()
+        left = {kind: "bin", op: op, left: left, right: right}
+    }
+    return left
+}
+
+func parse_mul() {
+    left = parse_unary()
+    while pa_kind() == "*" or pa_kind() == "/" or pa_kind() == "%" {
+        op = pa_adv().kind
+        right = parse_unary()
+        left = {kind: "bin", op: op, left: left, right: right}
+    }
+    return left
+}
+
+func parse_unary() {
+    if pa_kind() == "-" {
+        pa_adv()
+        return {kind: "un", op: "-", operand: parse_unary()}
+    }
+    if pa_kind() == "not" or pa_kind() == "!" {
+        pa_adv()
+        return {kind: "un", op: "not", operand: parse_unary()}
+    }
+    return parse_postfix()
+}
+
+func parse_arg_list(closing) {
+    args = builder()
+    if pa_kind() != closing {
+        push(args, parse_expr())
+        while pa_match(",") {
+            if pa_kind() == closing { break }
+            push(args, parse_expr())
+        }
+    }
+    pa_expect(closing, "argument list close")
+    return items(args)
+}
+
+func parse_postfix() {
+    node = parse_primary()
+    while true {
+        k = pa_kind()
+        if k == "(" {
+            pa_adv()
+            args = parse_arg_list(")")
+            node = {kind: "call", callee: node, args: args}
+        } else if k == "[" {
+            pa_adv()
+            index = parse_expr()
+            pa_expect("]", "index close")
+            node = {kind: "idx", target: node, index: index}
+        } else {
+            break
+        }
+    }
+    return node
+}
+
+func parse_primary() {
+    t = pa_pk(0)
+    k = t.kind
+    if k == "num" { pa_adv(); return {kind: "num", value: t.value} }
+    if k == "str" { pa_adv(); return {kind: "str", value: t.value} }
+    if k == "true" { pa_adv(); return {kind: "bool", value: true} }
+    if k == "false" { pa_adv(); return {kind: "bool", value: false} }
+    if k == "null" { pa_adv(); return {kind: "null"} }
+    if k == "ident" { pa_adv(); return {kind: "var", name: t.value} }
+    if k == "(" {
+        pa_adv()
+        e = parse_expr()
+        pa_expect(")", "group close")
+        return e
+    }
+    ih_die("Parse error: expected an expression but found " + k)
+    return {kind: "null"}
+}
+
+# ===========================================================================
+# MACHINE-CODE GLOBAL STATE
+# ===========================================================================
+TEXT_RVA = 4096          # 0x1000
+RDATA_RVA = 8192         # 0x2000
+FILE_ALIGN = 512         # 0x200
+SECT_ALIGN = 4096        # 0x1000
+HDR_SIZE = 512           # 0x200
+TEXT_RAW = 512           # 0x200
+OPT_SIZE = 240           # 0xF0
+
+CODE = builder()
+CLEN = 0
+RELOC_AT = builder()
+RELOC_LAB = builder()
+LPOS = []
+NL = 0
+CODE_BYTES = []
+
+# Main frame layout (rbp == rsp after prologue; locals at positive offsets):
+#   0x00..0x1f shadow space, 0x20 outgoing stack arg, 0x40 variables...
+VAR_BASE = 64            # 0x40
+TEMP_SLOTS = 32
+ARG_REGS = 4
+TEMP_BASE = 0
+POOL_BASE = 0
+MAIN_POOL = 0
+FRAME = 0
+
+# Current codegen context (main or one function).  Variable offsets may be
+# positive (main) or negative rbp displacements (functions).
+CUR_VAR_NAMES = []
+CUR_VAR_OFF = []
+CUR_TEMP = []
+CUR_POOL = []
+POOL_TOP = 0
+
+# User-function metadata (parallel lists).
+FN_NAMES = []
+FN_PARAMS = []
+FN_NP = []
+FN_BODY = []
+FN_LABEL = []
+FN_NSLOTS = []
+FN_P = []
+FN_FSIZE = []
+FN_SLOT_NAMES = []
+FN_SLOT_OFF = []
+FN_SCAN = []
+
+# rdata state
+RD = builder()
+RLEN = 0
+STR_LIST = []
+STR_RVA = []
+STR_LEN = []
+HN_RVA = []
+DLL_RVA = 0
+ILT_RVA = 0
+IAT_RVA = 0
+IMPORT_RVA = 0
+IMPORT_SIZE = 40
+IAT_SIZE = 32
+RDATA_LEN = 0
+
+# header state
+HB = builder()
+HP = 0
+
+# labels for shared routines
+L_PBUF = 0
+L_PINT = 0
+
+# ---------------------------------------------------------------------------
+# Byte emitters for .text
+# ---------------------------------------------------------------------------
+func B(v) {
+    bb = v % 256
+    if bb < 0 { bb = bb + 256 }
+    push(CODE, bb)
+    CLEN = CLEN + 1
+}
+
+func W16(v) {
+    B(v)
+    B(floor(v / 256))
+}
+
+func W32(v) {
+    B(v)
+    B(floor(v / 256))
+    B(floor(v / 65536))
+    B(floor(v / 16777216))
+}
+
+func W64(v) {
+    q = v
+    z = 0
+    while z < 8 {
+        B(q)
+        q = floor(q / 256)
+        z = z + 1
+    }
+}
+
+func hex_val(c) {
+    if c >= "0" and c <= "9" { return ord(c) - 48 }
+    if c >= "a" and c <= "f" { return ord(c) - 87 }
+    if c >= "A" and c <= "F" { return ord(c) - 55 }
+    ih_die("bad hex digit")
+    return 0
+}
+
+# Emit a run of space-separated hex byte pairs, e.g. HX("48 89 E5").
+func HX(s) {
+    i = 0
+    n = len(s)
+    while i < n {
+        c = s[i]
+        if c == " " or c == "\t" or c == "\n" or c == "\r" {
+            i = i + 1
+        } else {
+            hi = hex_val(c)
+            lo = hex_val(s[i + 1])
+            B(hi * 16 + lo)
+            i = i + 2
+        }
+    }
+}
+
+# Emit a 32-bit RIP-relative displacement to an absolute RVA.  Called with
+# CLEN pointing at the first displacement byte (instruction end = CLEN + 4).
+func rip_disp(target_rva) {
+    end_rva = TEXT_RVA + CLEN + 4
+    d = target_rva - end_rva
+    if d < 0 { d = d + 4294967296 }
+    W32(d)
+}
+
+# ---------------------------------------------------------------------------
+# Labels and relocations (text-internal direct calls / jumps)
+# ---------------------------------------------------------------------------
+func new_label() {
+    id = NL
+    NL = NL + 1
+    LPOS = append(LPOS, 0)
+    return id
+}
+
+func place_label(id) {
+    LPOS[id] = CLEN
+}
+
+func emit_reloc32(label) {
+    push(RELOC_AT, CLEN)
+    push(RELOC_LAB, label)
+    W32(0)
+}
+
+# near conditional jump 0F 8x rel32; cc is the x nibble (4=e,5=ne,...)
+func jcc(cc, label) {
+    B(15)
+    B(128 + cc)
+    emit_reloc32(label)
+}
+
+func jmp_label(label) {
+    B(233)                # E9
+    emit_reloc32(label)
+}
+
+func call_label(label) {
+    B(232)                # E8
+    emit_reloc32(label)
+}
+
+func patch_code() {
+    CODE_BYTES = items(CODE)
+    at = items(RELOC_AT)
+    lab = items(RELOC_LAB)
+    i = 0
+    while i < len(at) {
+        fo = at[i]
+        target_off = LPOS[lab[i]]
+        d = target_off - (fo + 4)
+        if d < 0 { d = d + 4294967296 }
+        CODE_BYTES[fo] = d % 256
+        CODE_BYTES[fo + 1] = floor(d / 256) % 256
+        CODE_BYTES[fo + 2] = floor(d / 65536) % 256
+        CODE_BYTES[fo + 3] = floor(d / 16777216) % 256
+        i = i + 1
+    }
+}
+
+# ===========================================================================
+# PRE-SCAN: variable slots and string table
+# ===========================================================================
+VAR_LIST = []
+VAR_OFF = []
+
+func intern_var(name) {
+    i = 0
+    while i < len(VAR_LIST) {
+        if VAR_LIST[i] == name { return }
+        i = i + 1
+    }
+    VAR_LIST = append(VAR_LIST, name)
+}
+
+func scan_vars_stmts(stmts) {
+    i = 0
+    while i < len(stmts) {
+        scan_vars_stmt(stmts[i])
+        i = i + 1
+    }
+}
+
+func scan_vars_stmt(n) {
+    k = n.kind
+    if k == "assign" {
+        if n.target.kind == "var" { intern_var(n.target.name) }
+        return
+    }
+    if k == "block" { scan_vars_stmts(n.stmts); return }
+    if k == "if" {
+        bi = 0
+        while bi < len(n.branches) {
+            scan_vars_stmts(n.branches[bi][1].stmts)
+            bi = bi + 1
+        }
+        if n.els != null { scan_vars_stmts(n.els.stmts) }
+        return
+    }
+    if k == "while" { scan_vars_stmts(n.body.stmts); return }
+    if k == "for" {
+        intern_var(n.var)
+        scan_vars_stmts(n.body.stmts)
+        return
+    }
+    if k == "fdecl" { return }
+}
+
+func var_off(name) {
+    i = 0
+    while i < len(CUR_VAR_NAMES) {
+        if CUR_VAR_NAMES[i] == name { return CUR_VAR_OFF[i] }
+        i = i + 1
+    }
+    # Fall back to a top-level global (functions may read global state).
+    i = 0
+    while i < len(VAR_LIST) {
+        if VAR_LIST[i] == name { return VAR_OFF[i] }
+        i = i + 1
+    }
+    ih_die("unknown variable (codegen): " + name)
+    return 0
+}
+
+STR_LIST = []
+
+func intern_str(s) {
+    i = 0
+    while i < len(STR_LIST) {
+        if STR_LIST[i] == s { return i }
+        i = i + 1
+    }
+    STR_LIST = append(STR_LIST, s)
+    return len(STR_LIST) - 1
+}
+
+func find_str(s) {
+    i = 0
+    while i < len(STR_LIST) {
+        if STR_LIST[i] == s { return i }
+        i = i + 1
+    }
+    ih_die("internal: string missing from table")
+    return 0
+}
+
+func collect_expr(n) {
+    k = n.kind
+    if k == "str" { intern_str(n.value); return }
+    if k == "num" or k == "bool" or k == "null" or k == "var" { return }
+    if k == "un" { collect_expr(n.operand); return }
+    if k == "bin" { collect_expr(n.left); collect_expr(n.right); return }
+    if k == "assign" { collect_expr(n.target); collect_expr(n.value); return }
+    if k == "call" {
+        collect_expr(n.callee)
+        i = 0
+        while i < len(n.args) { collect_expr(n.args[i]); i = i + 1 }
+        return
+    }
+    if k == "idx" { collect_expr(n.target); collect_expr(n.index); return }
+    if k == "list" {
+        i = 0
+        while i < len(n.items) { collect_expr(n.items[i]); i = i + 1 }
+        return
+    }
+    if k == "map" {
+        i = 0
+        while i < len(n.entries) {
+            collect_expr(n.entries[i][0])
+            collect_expr(n.entries[i][1])
+            i = i + 1
+        }
+        return
+    }
+    if k == "func" { collect_stmts(n.body.stmts); return }
+}
+
+func collect_stmt(n) {
+    k = n.kind
+    if k == "echo" {
+        i = 0
+        while i < len(n.vals) { collect_expr(n.vals[i]); i = i + 1 }
+        return
+    }
+    if k == "assign" { collect_expr(n); return }
+    if k == "block" { collect_stmts(n.stmts); return }
+    if k == "if" {
+        bi = 0
+        while bi < len(n.branches) {
+            collect_expr(n.branches[bi][0])
+            collect_stmts(n.branches[bi][1].stmts)
+            bi = bi + 1
+        }
+        if n.els != null { collect_stmts(n.els.stmts) }
+        return
+    }
+    if k == "while" { collect_expr(n.cond); collect_stmts(n.body.stmts); return }
+    if k == "for" { collect_expr(n.iter); collect_stmts(n.body.stmts); return }
+    if k == "return" { if n.has { collect_expr(n.value) }; return }
+    if k == "fdecl" { collect_stmts(n.body.stmts); return }
+    collect_expr(n)
+}
+
+func collect_stmts(stmts) {
+    i = 0
+    while i < len(stmts) {
+        collect_stmt(stmts[i])
+        i = i + 1
+    }
+}
+
+# ===========================================================================
+# RDATA CONSTRUCTION (strings, hint/names, ILT/IAT, import descriptors)
+# ===========================================================================
+func rb(v) {
+    push(RD, v % 256)
+    RLEN = RLEN + 1
+}
+
+func rb16(v) {
+    rb(v)
+    rb(floor(v / 256))
+}
+
+func rb32(v) {
+    rb(v)
+    rb(floor(v / 256))
+    rb(floor(v / 65536))
+    rb(floor(v / 16777216))
+}
+
+func rb64(v) {
+    q = v
+    z = 0
+    while z < 8 {
+        rb(q)
+        q = floor(q / 256)
+        z = z + 1
+    }
+}
+
+func ralign(a) {
+    while RLEN % a != 0 { rb(0) }
+}
+
+func build_rdata() {
+    # 1) user strings (raw bytes; length recorded separately)
+    si = 0
+    while si < len(STR_LIST) {
+        s = STR_LIST[si]
+        STR_RVA = append(STR_RVA, RDATA_RVA + RLEN)
+        STR_LEN = append(STR_LEN, len(s))
+        ci = 0
+        while ci < len(s) {
+            rb(ord(s[ci]))
+            ci = ci + 1
+        }
+        si = si + 1
+    }
+
+    # 2) DLL name
+    DLL_RVA = RDATA_RVA + RLEN
+    dll = "kernel32.dll"
+    di = 0
+    while di < len(dll) {
+        rb(ord(dll[di]))
+        di = di + 1
+    }
+    rb(0)
+
+    # 3) hint / name entries (even aligned)
+    ralign(2)
+    names = ["GetStdHandle", "WriteFile", "ExitProcess"]
+    ni = 0
+    while ni < 3 {
+        HN_RVA = append(HN_RVA, RDATA_RVA + RLEN)
+        rb16(0)
+        nm = names[ni]
+        mi = 0
+        while mi < len(nm) {
+            rb(ord(nm[mi]))
+            mi = mi + 1
+        }
+        rb(0)
+        ralign(2)
+        ni = ni + 1
+    }
+
+    # 4) Import Lookup Table
+    ralign(8)
+    ILT_RVA = RDATA_RVA + RLEN
+    rb64(HN_RVA[0])
+    rb64(HN_RVA[1])
+    rb64(HN_RVA[2])
+    rb64(0)
+
+    # 5) Import Address Table (identical initially; loader patches)
+    IAT_RVA = RDATA_RVA + RLEN
+    rb64(HN_RVA[0])
+    rb64(HN_RVA[1])
+    rb64(HN_RVA[2])
+    rb64(0)
+
+    # 6) Import descriptors (one real + one all-zero terminator)
+    IMPORT_RVA = RDATA_RVA + RLEN
+    rb32(ILT_RVA)
+    rb32(0)
+    rb32(0)
+    rb32(DLL_RVA)
+    rb32(IAT_RVA)
+    rb32(0)
+    rb32(0)
+    rb32(0)
+    rb32(0)
+    rb32(0)
+
+    RDATA_LEN = RLEN
+}
+
+# ===========================================================================
+# X86-64 ENCODING HELPERS (frame slots / immediates / ALU)
+# ===========================================================================
+# Generic load r64 <- [rbp+off].  reg: 0=rax 1=rcx 2=rdx 8=r8 9=r9.
+func emit_load_reg(reg, off) {
+    rex = 72                            # 0x48 W
+    rf = reg
+    if reg >= 8 { rex = 76; rf = reg - 8 }   # 0x4C adds R
+    if off >= -128 and off <= 127 {
+        modrm = 64 + rf * 8 + 5         # mod01, reg=rf, r/m=rbp
+        B(rex)
+        B(139)                          # 8B
+        B(modrm)
+        B(off)
+    } else {
+        modrm = 128 + rf * 8 + 5        # mod10 + disp32
+        B(rex)
+        B(139)
+        B(modrm)
+        W32(off)
+    }
+}
+
+# Generic store [rbp+off] <- r64.
+func emit_store_reg(reg, off) {
+    rex = 72
+    rf = reg
+    if reg >= 8 { rex = 76; rf = reg - 8 }
+    if off >= -128 and off <= 127 {
+        modrm = 64 + rf * 8 + 5
+        B(rex)
+        B(137)                          # 89
+        B(modrm)
+        B(off)
+    } else {
+        modrm = 128 + rf * 8 + 5
+        B(rex)
+        B(137)
+        B(modrm)
+        W32(off)
+    }
+}
+
+func emit_load_rax(off) {
+    emit_load_reg(0, off)
+}
+
+func emit_store_rax(off) {
+    emit_store_reg(0, off)
+}
+
+func emit_store_temp(dep) {
+    emit_store_rax(CUR_TEMP[dep])
+}
+
+func emit_load_temp(dep) {
+    emit_load_rax(CUR_TEMP[dep])
+}
+
+func pool_off(s) {
+    return CUR_POOL[s]
+}
+
+func emit_mov_rax_imm(v) {
+    if v >= -2147483648 and v <= 2147483647 {
+        HX("48 C7 C0")
+        uv = v
+        if uv < 0 { uv = uv + 4294967296 }
+        W32(uv)
+    } else {
+        HX("48 B8")
+        W64(v)
+    }
+}
+
+# Assuming left in RAX and right in RCX, perform op and leave result in RAX.
+func emit_alu(op) {
+    if op == "+" { HX("48 01 C8"); return }       # add rax, rcx
+    if op == "-" { HX("48 29 C8"); return }       # sub rax, rcx
+    if op == "*" { HX("48 0F AF C1"); return }    # imul rax, rcx
+    if op == "/" {
+        HX("48 99")                               # cqo
+        HX("48 F7 F9")                            # idiv rcx
+        return
+    }
+    if op == "%" {
+        HX("48 99")                               # cqo
+        HX("48 F7 F9")                            # idiv rcx (rem -> rdx)
+        HX("48 89 D0")                            # mov rax, rdx
+        return
+    }
+    ih_die("unsupported arithmetic op: " + op)
+}
+
+func cmp_cc(op) {
+    if op == "==" { return 4 }
+    if op == "!=" { return 5 }
+    if op == "<" { return 12 }
+    if op == ">=" { return 13 }
+    if op == "<=" { return 14 }
+    if op == ">" { return 15 }
+    ih_die("unsupported comparison: " + op)
+    return 0
+}
+
+# ===========================================================================
+# EXPRESSION CODEGEN -> result in RAX.  dep selects the temp-slot depth.
+# ===========================================================================
+func gen_expr(n, dep) {
+    k = n.kind
+
+    if k == "num" {
+        emit_mov_rax_imm(n.value)
+        return
+    }
+    if k == "bool" {
+        if n.value { emit_mov_rax_imm(1) } else { emit_mov_rax_imm(0) }
+        return
+    }
+    if k == "null" {
+        emit_mov_rax_imm(0)
+        return
+    }
+    if k == "var" {
+        emit_load_rax(var_off(n.name))
+        return
+    }
+    if k == "un" {
+        gen_expr(n.operand, dep)
+        if n.op == "-" { HX("48 F7 D8"); return }       # neg rax
+        if n.op == "not" {
+            HX("48 85 C0")                              # test rax, rax
+            HX("0F 94 C0")                              # sete al
+            HX("0F B6 C0")                              # movzx eax, al
+            return
+        }
+        ih_die("unsupported unary op: " + n.op)
+    }
+    if k == "bin" {
+        gen_bin(n, dep)
+        return
+    }
+    if k == "assign" {
+        gen_assign(n)
+        return
+    }
+    if k == "call" {
+        gen_call_expr(n, dep)
+        return
+    }
+    ih_die("cannot codegen expression kind: " + k)
+}
+
+func gen_bin(n, dep) {
+    op = n.op
+
+    # short-circuit logical operators -> 0/1
+    if op == "and" {
+        l_end = new_label()
+        l_false = new_label()
+        gen_expr(n.left, dep)
+        HX("48 85 C0")
+        jcc(4, l_false)                  # je false
+        gen_expr(n.right, dep)
+        HX("48 85 C0")
+        jcc(4, l_false)
+        emit_mov_rax_imm(1)
+        jmp_label(l_end)
+        place_label(l_false)
+        emit_mov_rax_imm(0)
+        place_label(l_end)
+        return
+    }
+    if op == "or" {
+        l_end = new_label()
+        l_true = new_label()
+        gen_expr(n.left, dep)
+        HX("48 85 C0")
+        jcc(5, l_true)                  # jne true
+        gen_expr(n.right, dep)
+        HX("48 85 C0")
+        jcc(5, l_true)
+        emit_mov_rax_imm(0)
+        jmp_label(l_end)
+        place_label(l_true)
+        emit_mov_rax_imm(1)
+        place_label(l_end)
+        return
+    }
+
+    # comparison
+    if op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">=" {
+        gen_expr(n.left, dep)
+        emit_store_temp(dep)
+        gen_expr(n.right, dep + 1)
+        HX("48 89 C1")                  # mov rcx, rax (right)
+        emit_load_temp(dep)             # rax = left
+        HX("48 39 C8")                  # cmp rax, rcx
+        cc = cmp_cc(op)
+        B(15)
+        B(144 + cc)                     # setcc al  (0F 9x)
+        B(192)                          # ModRM C0 -> al
+        HX("0F B6 C0")                  # movzx eax, al
+        return
+    }
+
+    # arithmetic
+    gen_expr(n.left, dep)
+    emit_store_temp(dep)
+    gen_expr(n.right, dep + 1)
+    HX("48 89 C1")                      # mov rcx, rax
+    emit_load_temp(dep)
+    emit_alu(op)
+}
+
+# ===========================================================================
+# STATEMENT CODEGEN
+# ===========================================================================
+func gen_assign(n) {
+    target = n.target
+    if target.kind != "var" {
+        ih_die("only simple variable assignment is supported")
+    }
+    off = var_off(target.name)
+
+    if n.op == "=" {
+        gen_expr(n.value, 0)
+        emit_store_rax(off)
+        return
+    }
+
+    # compound assignment (+= -= *= /=)
+    emit_load_rax(off)
+    emit_store_temp(0)
+    gen_expr(n.value, 1)
+    HX("48 89 C1")
+    emit_load_temp(0)
+    opc = slice(n.op, 0, 1)
+    emit_alu(opc)
+    emit_store_rax(off)
+}
+
+func emit_print_str_value(s) {
+    sid = find_str(s)
+    rva = STR_RVA[sid]
+    slen = STR_LEN[sid]
+    HX("48 8D 0D")                      # lea rcx, [rip+disp]
+    rip_disp(rva)
+    B(186)                              # BA mov edx, imm32
+    W32(slen)
+    call_label(L_PBUF)
+}
+
+func gen_echo(n) {
+    vi = 0
+    while vi < len(n.vals) {
+        if vi > 0 { emit_print_str_value(" ") }
+        a = n.vals[vi]
+        if a.kind == "str" {
+            emit_print_str_value(a.value)
+        } else {
+            gen_expr(a, 0)
+            HX("48 89 C1")              # mov rcx, rax
+            call_label(L_PINT)
+        }
+        vi = vi + 1
+    }
+    emit_print_str_value("\n")
+}
+
+func gen_if(n) {
+    end_l = new_label()
+    bi = 0
+    while bi < len(n.branches) {
+        pair = n.branches[bi]
+        false_l = new_label()
+        gen_expr(pair[0], 0)
+        HX("48 85 C0")                  # test rax, rax
+        jcc(4, false_l)                 # je false_l
+        gen_stmts(pair[1].stmts)
+        jmp_label(end_l)
+        place_label(false_l)
+        bi = bi + 1
+    }
+    if n.els != null {
+        gen_stmts(n.els.stmts)
+    }
+    place_label(end_l)
+}
+
+func gen_while(n) {
+    top_l = new_label()
+    end_l = new_label()
+    place_label(top_l)
+    gen_expr(n.cond, 0)
+    HX("48 85 C0")
+    jcc(4, end_l)
+    gen_stmts(n.body.stmts)
+    jmp_label(top_l)
+    place_label(end_l)
+}
+
+func gen_stmt(n) {
+    k = n.kind
+    if k == "echo" { gen_echo(n); return }
+    if k == "assign" { gen_assign(n); return }
+    if k == "if" { gen_if(n); return }
+    if k == "while" { gen_while(n); return }
+    if k == "block" { gen_stmts(n.stmts); return }
+    if k == "break" { ih_die("break is not supported in this tier") }
+    if k == "continue" { ih_die("continue is not supported in this tier") }
+    if k == "return" { gen_return(n); return }
+    if k == "fdecl" { gen_fdecl(n); return }
+    # expression statement (calls etc.)
+    gen_expr(n, 0)
+}
+
+func gen_stmts(stmts) {
+    i = 0
+    while i < len(stmts) {
+        gen_stmt(stmts[i])
+        i = i + 1
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Function calls.  Args are evaluated into a bump-allocated per-frame pool
+# (nesting safe), then loaded into the Win64 argument registers.
+# ---------------------------------------------------------------------------
+func find_fn(name) {
+    i = 0
+    while i < len(FN_NAMES) {
+        if FN_NAMES[i] == name { return i }
+        i = i + 1
+    }
+    ih_die("unknown function: " + name)
+    return 0
+}
+
+func gen_call_expr(n, dep) {
+    if n.callee.kind != "var" {
+        ih_die("only direct named function calls are supported")
+    }
+    fi = find_fn(n.callee.name)
+    m = len(n.args)
+    if m > 4 { ih_die("more than 4 function arguments are not supported") }
+
+    base = POOL_TOP
+    POOL_TOP = POOL_TOP + ARG_REGS
+
+    i = 0
+    while i < m {
+        gen_expr(n.args[i], dep + 1)
+        emit_store_rax(pool_off(base + i))
+        i = i + 1
+    }
+
+    if m > 0 { emit_load_reg(1, pool_off(base + 0)) }
+    if m > 1 { emit_load_reg(2, pool_off(base + 1)) }
+    if m > 2 { emit_load_reg(8, pool_off(base + 2)) }
+    if m > 3 { emit_load_reg(9, pool_off(base + 3)) }
+
+    call_label(FN_LABEL[fi])
+    POOL_TOP = base
+}
+
+func gen_return(n) {
+    if n.has {
+        gen_expr(n.value, 0)
+    } else {
+        HX("31 C0")                            # xor eax, eax
+    }
+    HX("48 89 EC")                            # mov rsp, rbp
+    HX("5D")                                  # pop rbp
+    HX("C3")                                  # ret
+}
+
+func gen_fdecl(n) {
+    # Function bodies are emitted by gen_functions after the shared helpers;
+    # the main statement pass simply skips declarations.
+    return
+}
+
+# ===========================================================================
+# TIER 3: function metadata, pool sizing and per-function codegen
+# ===========================================================================
+
+# Maximum number of call-pool slots an expression/statement can have live.
+func pool_need_expr(n) {
+    k = n.kind
+    if k == "call" {
+        mx = pool_need_expr(n.callee)
+        i = 0
+        while i < len(n.args) {
+            v = pool_need_expr(n.args[i])
+            if v > mx { mx = v }
+            i = i + 1
+        }
+        return ARG_REGS + mx
+    }
+    if k == "bin" {
+        a = pool_need_expr(n.left)
+        b = pool_need_expr(n.right)
+        if a > b { return a }
+        return b
+    }
+    if k == "un" { return pool_need_expr(n.operand) }
+    if k == "assign" {
+        a = pool_need_expr(n.target)
+        b = pool_need_expr(n.value)
+        if a > b { return a }
+        return b
+    }
+    if k == "idx" {
+        a = pool_need_expr(n.target)
+        b = pool_need_expr(n.index)
+        if a > b { return a }
+        return b
+    }
+    if k == "list" {
+        mx = 0
+        i = 0
+        while i < len(n.items) {
+            v = pool_need_expr(n.items[i])
+            if v > mx { mx = v }
+            i = i + 1
+        }
+        return mx
+    }
+    if k == "map" {
+        mx = 0
+        i = 0
+        while i < len(n.entries) {
+            v = pool_need_expr(n.entries[i][0])
+            if v > mx { mx = v }
+            v = pool_need_expr(n.entries[i][1])
+            if v > mx { mx = v }
+            i = i + 1
+        }
+        return mx
+    }
+    if k == "func" { return pool_need_stmts(n.body.stmts) }
+    return 0
+}
+
+func pool_need_stmt(n) {
+    k = n.kind
+    if k == "echo" {
+        mx = 0
+        i = 0
+        while i < len(n.vals) {
+            v = pool_need_expr(n.vals[i])
+            if v > mx { mx = v }
+            i = i + 1
+        }
+        return mx
+    }
+    if k == "assign" { return pool_need_expr(n) }
+    if k == "block" { return pool_need_stmts(n.stmts) }
+    if k == "if" {
+        mx = 0
+        bi = 0
+        while bi < len(n.branches) {
+            v = pool_need_expr(n.branches[bi][0])
+            if v > mx { mx = v }
+            v = pool_need_stmts(n.branches[bi][1].stmts)
+            if v > mx { mx = v }
+            bi = bi + 1
+        }
+        if n.els != null {
+            v = pool_need_stmts(n.els.stmts)
+            if v > mx { mx = v }
+        }
+        return mx
+    }
+    if k == "while" {
+        a = pool_need_expr(n.cond)
+        b = pool_need_stmts(n.body.stmts)
+        if a > b { return a }
+        return b
+    }
+    if k == "return" {
+        if n.has { return pool_need_expr(n.value) }
+        return 0
+    }
+    if k == "for" {
+        a = pool_need_expr(n.iter)
+        b = pool_need_stmts(n.body.stmts)
+        if a > b { return a }
+        return b
+    }
+    if k == "fdecl" { return 0 }
+    return pool_need_expr(n)
+}
+
+func pool_need_stmts(stmts) {
+    mx = 0
+    i = 0
+    while i < len(stmts) {
+        v = pool_need_stmt(stmts[i])
+        if v > mx { mx = v }
+        i = i + 1
+    }
+    return mx
+}
+
+# Collect a function's parameter + assigned-local names into FN_SCAN.
+func fn_intern(name) {
+    i = 0
+    while i < len(FN_SCAN) {
+        if FN_SCAN[i] == name { return }
+        i = i + 1
+    }
+    FN_SCAN = append(FN_SCAN, name)
+}
+
+func fn_scan_stmt(n) {
+    k = n.kind
+    if k == "assign" {
+        if n.target.kind == "var" { fn_intern(n.target.name) }
+        return
+    }
+    if k == "block" { fn_scan_stmts(n.stmts); return }
+    if k == "if" {
+        bi = 0
+        while bi < len(n.branches) {
+            fn_scan_stmts(n.branches[bi][1].stmts)
+            bi = bi + 1
+        }
+        if n.els != null { fn_scan_stmts(n.els.stmts) }
+        return
+    }
+    if k == "while" { fn_scan_stmts(n.body.stmts); return }
+    if k == "for" {
+        fn_intern(n.var)
+        fn_scan_stmts(n.body.stmts)
+        return
+    }
+    # Nested function declarations are not lowered as closures.
+}
+
+func fn_scan_stmts(stmts) {
+    i = 0
+    while i < len(stmts) {
+        fn_scan_stmt(stmts[i])
+        i = i + 1
+    }
+}
+
+func build_functions(stmts) {
+    i = 0
+    while i < len(stmts) {
+        n = stmts[i]
+        if n.kind == "fdecl" {
+            fi = len(FN_NAMES)
+            FN_NAMES = append(FN_NAMES, n.name)
+            FN_BODY = append(FN_BODY, n.body)
+            FN_NP = append(FN_NP, len(n.params))
+            FN_LABEL = append(FN_LABEL, new_label())
+
+            FN_SCAN = []
+            pi = 0
+            while pi < len(n.params) {
+                fn_intern(n.params[pi])
+                pi = pi + 1
+            }
+            fn_scan_stmts(n.body.stmts)
+
+            offs = []
+            si = 0
+            while si < len(FN_SCAN) {
+                offs = append(offs, -8 * (si + 1))
+                si = si + 1
+            }
+            nslots = len(FN_SCAN)
+            p = pool_need_stmts(n.body.stmts)
+            fsize = align_up(8 * (nslots + TEMP_SLOTS + p) + 32, 16)
+
+            FN_SLOT_NAMES = append(FN_SLOT_NAMES, FN_SCAN)
+            FN_SLOT_OFF = append(FN_SLOT_OFF, offs)
+            FN_NSLOTS = append(FN_NSLOTS, nslots)
+            FN_P = append(FN_P, p)
+            FN_FSIZE = append(FN_FSIZE, fsize)
+        }
+        i = i + 1
+    }
+}
+
+func gen_function(fi) {
+    names = FN_SLOT_NAMES[fi]
+    offs = FN_SLOT_OFF[fi]
+    nslots = FN_NSLOTS[fi]
+    p = FN_P[fi]
+    fsize = FN_FSIZE[fi]
+    np = FN_NP[fi]
+
+    CUR_VAR_NAMES = names
+    CUR_VAR_OFF = offs
+    CUR_TEMP = []
+    d = 0
+    while d < TEMP_SLOTS {
+        CUR_TEMP = append(CUR_TEMP, -8 * (nslots + d + 1))
+        d = d + 1
+    }
+    CUR_POOL = []
+    s = 0
+    while s < p {
+        CUR_POOL = append(CUR_POOL, -8 * (nslots + TEMP_SLOTS + s + 1))
+        s = s + 1
+    }
+    POOL_TOP = 0
+
+    place_label(FN_LABEL[fi])
+    HX("55")                               # push rbp
+    HX("48 89 E5")                         # mov rbp, rsp
+    HX("48 81 EC")                         # sub rsp, fsize
+    W32(fsize)
+
+    # Spill the first four register arguments into their parameter slots.
+    argregs = [1, 2, 8, 9]
+    ai = 0
+    while ai < np {
+        emit_store_reg(argregs[ai], offs[ai])
+        ai = ai + 1
+    }
+
+    gen_stmts(FN_BODY[fi].stmts)
+
+    # Fall-through default: return 0.
+    HX("31 C0")                            # xor eax, eax
+    HX("48 89 EC")                         # mov rsp, rbp
+    HX("5D")                               # pop rbp
+    HX("C3")                               # ret
+}
+
+func gen_functions() {
+    fi = 0
+    while fi < len(FN_NAMES) {
+        gen_function(fi)
+        fi = fi + 1
+    }
+}
+
+# ===========================================================================
+# SHARED ROUTINES: print_buffer(rcx=ptr, rdx=len)
+#                  print_int(rcx=signed value)
+# ===========================================================================
+func emit_print_buffer() {
+    HX("55")                            # push rbp
+    HX("48 89 E5")                      # mov rbp, rsp
+    HX("48 83 EC 40")                   # sub rsp, 0x40
+    HX("48 89 4D F8")                   # mov [rbp-8], rcx   (ptr)
+    HX("48 89 55 F0")                   # mov [rbp-16], rdx  (len)
+
+    HX("B9 F5 FF FF FF")                # mov ecx, -11 (STD_OUTPUT_HANDLE)
+    HX("FF 15")                         # call [rip+IAT_GetStdHandle]
+    rip_disp(IAT_RVA)
+
+    HX("48 89 C1")                      # mov rcx, rax (handle)
+    HX("48 8B 55 F8")                   # mov rdx, [rbp-8]  (ptr)
+    HX("4C 8B 45 F0")                   # mov r8, [rbp-16]  (len)
+    HX("4C 8D 4D E8")                   # lea r9, [rbp-24]  (bytesWritten)
+    HX("48 C7 44 24 20 00 00 00 00")    # mov qword [rsp+0x20], 0
+    HX("FF 15")                         # call [rip+IAT_WriteFile]
+    rip_disp(IAT_RVA + 8)
+
+    HX("48 83 C4 40")                   # add rsp, 0x40
+    HX("5D")                            # pop rbp
+    HX("C3")                            # ret
+}
+
+func emit_print_int() {
+    HX("55")                            # push rbp
+    HX("48 89 E5")                      # mov rbp, rsp
+    HX("48 83 EC 40")                   # sub rsp, 0x40
+
+    HX("48 89 C8")                      # mov rax, rcx
+    HX("C6 45 E0 00")                   # mov byte [rbp-0x20], 0 (neg flag)
+    HX("48 85 C0")                      # test rax, rax
+    jcc(9, PI_POS)                      # jns positive
+    HX("C6 45 E0 01")                   # mov byte [rbp-0x20], 1
+    HX("48 F7 D8")                      # neg rax
+    place_label(PI_POS)
+
+    HX("48 8D 7D F8")                   # lea rdi, [rbp-8] (end pointer)
+    HX("B9 0A 00 00 00")                # mov ecx, 10
+    place_label(PI_LOOP)
+    HX("48 31 D2")                      # xor rdx, rdx
+    HX("48 F7 F1")                      # div rcx
+    HX("80 C2 30")                      # add dl, '0'
+    HX("48 FF CF")                      # dec rdi
+    HX("88 17")                         # mov [rdi], dl
+    HX("48 85 C0")                      # test rax, rax
+    jcc(5, PI_LOOP)                     # jnz loop
+
+    HX("80 7D E0 00")                   # cmp byte [rbp-0x20], 0
+    jcc(4, PI_DONE)                     # jz done
+    HX("48 FF CF")                      # dec rdi
+    HX("C6 07 2D")                      # mov byte [rdi], '-'
+    place_label(PI_DONE)
+
+    HX("48 89 F9")                      # mov rcx, rdi (start)
+    HX("48 89 EA")                      # mov rdx, rbp
+    HX("48 83 EA 08")                   # sub rdx, 8
+    HX("48 29 FA")                      # sub rdx, rdi (length)
+    call_label(L_PBUF)
+
+    HX("48 83 C4 40")                   # add rsp, 0x40
+    HX("5D")                            # pop rbp
+    HX("C3")                            # ret
+}
+
+# ===========================================================================
+# ENTRY + WHOLE .text
+# ===========================================================================
+PI_POS = 0
+PI_LOOP = 0
+PI_DONE = 0
+
+func gen_text(stmts) {
+    # Reserve the three private labels used by print_int.
+    PI_POS = new_label()
+    PI_LOOP = new_label()
+    PI_DONE = new_label()
+
+    # Entry prologue: force 16-byte alignment and set up the frame.
+    HX("48 83 E4 F0")                   # and rsp, -16
+    HX("48 81 EC")                      # sub rsp, FRAME
+    W32(FRAME)
+    HX("48 89 E5")                      # mov rbp, rsp
+
+    gen_stmts(stmts)
+
+    # ExitProcess(0)
+    HX("B9 00 00 00 00")                # mov ecx, 0
+    HX("FF 15")                         # call [rip+IAT_ExitProcess]
+    rip_disp(IAT_RVA + 16)
+    HX("CC")                            # int3 (unreachable)
+
+    place_label(L_PBUF)
+    emit_print_buffer()
+
+    place_label(L_PINT)
+    emit_print_int()
+}
+
+# ===========================================================================
+# PE HEADER
+# ===========================================================================
+func hb(v) {
+    push(HB, v % 256)
+    HP = HP + 1
+}
+
+func hb16(v) {
+    hb(v)
+    hb(floor(v / 256))
+}
+
+func hb32(v) {
+    hb(v)
+    hb(floor(v / 256))
+    hb(floor(v / 65536))
+    hb(floor(v / 16777216))
+}
+
+func hb64(v) {
+    q = v
+    z = 0
+    while z < 8 {
+        hb(q)
+        q = floor(q / 256)
+        z = z + 1
+    }
+}
+
+func hb_pad_to(target) {
+    while HP < target { hb(0) }
+}
+
+func hb_name8(s) {
+    i = 0
+    while i < 8 {
+        if i < len(s) { hb(ord(s[i])) } else { hb(0) }
+        i = i + 1
+    }
+}
+
+func build_headers(text_raw_size, rdata_raw_size, rdata_raw, size_image) {
+    # DOS header + stub
+    hb(77)                              # 'M'
+    hb(90)                              # 'Z'
+    hb_pad_to(60)                       # 0x3C
+    hb32(128)                           # e_lfanew = 0x80
+    hb_pad_to(128)
+
+    # PE signature
+    hb(80)                              # P
+    hb(69)                              # E
+    hb(0)
+    hb(0)
+
+    # COFF header (20 bytes)
+    hb16(34404)                         # Machine = 0x8664
+    hb16(2)                             # NumberOfSections
+    hb32(0)                             # TimeDateStamp
+    hb32(0)                             # PointerToSymbolTable
+    hb32(0)                             # NumberOfSymbols
+    hb16(OPT_SIZE)                      # SizeOfOptionalHeader = 0xF0
+    hb16(34)                            # Characteristics = 0x0022
+
+    # Optional header PE32+ (0xF0 bytes)
+    hb16(523)                           # Magic 0x20B
+    hb(14)                              # MajorLinkerVersion
+    hb(0)                               # MinorLinkerVersion
+    hb32(text_raw_size)                 # SizeOfCode
+    hb32(rdata_raw_size)                # SizeOfInitializedData
+    hb32(0)                             # SizeOfUninitializedData
+    hb32(TEXT_RVA)                      # AddressOfEntryPoint
+    hb32(TEXT_RVA)                      # BaseOfCode
+    hb64(5368709120)                    # ImageBase 0x140000000
+    hb32(SECT_ALIGN)
+    hb32(FILE_ALIGN)
+    hb16(6)                             # MajorOperatingSystemVersion
+    hb16(0)
+    hb16(0)                             # MajorImageVersion
+    hb16(0)
+    hb16(6)                             # MajorSubsystemVersion
+    hb16(0)
+    hb32(0)                             # Win32VersionValue
+    hb32(size_image)                    # SizeOfImage
+    hb32(HDR_SIZE)                      # SizeOfHeaders
+    hb32(0)                             # CheckSum
+    hb16(3)                             # Subsystem = CONSOLE
+    hb16(0)                             # DllCharacteristics
+    hb64(1048576)                       # SizeOfStackReserve
+    hb64(4096)                          # SizeOfStackCommit
+    hb64(1048576)                       # SizeOfHeapReserve
+    hb64(4096)                          # SizeOfHeapCommit
+    hb32(0)                             # LoaderFlags
+    hb32(16)                            # NumberOfRvaAndSizes
+
+    # Data directories (16 * 8 bytes), starting at optional offset 0x70.
+    hb32(0)
+    hb32(0)                             # [0] Export
+    hb32(IMPORT_RVA)
+    hb32(IMPORT_SIZE)                   # [1] Import
+    di = 2
+    while di <= 11 {
+        hb32(0)
+        hb32(0)
+        di = di + 1
+    }
+    hb32(IAT_RVA)
+    hb32(IAT_SIZE)                      # [12] IAT
+    di = 13
+    while di <= 15 {
+        hb32(0)
+        hb32(0)
+        di = di + 1
+    }
+
+    assert(HP == 392, "optional header end mismatch")   # 0x188
+
+    # Section table: .text
+    hb_name8(".text")
+    hb32(CLEN)                          # VirtualSize (actual code)
+    hb32(TEXT_RVA)                      # VirtualAddress
+    hb32(text_raw_size)                 # SizeOfRawData
+    hb32(TEXT_RAW)                      # PointerToRawData
+    hb32(0)                             # PointerToRelocations
+    hb32(0)                             # PointerToLinenumbers
+    hb16(0)                             # NumberOfRelocations
+    hb16(0)                             # NumberOfLinenumbers
+    hb32(1610612768)                    # 0x60000020
+
+    # .rdata
+    hb_name8(".rdata")
+    hb32(RDATA_LEN)                     # VirtualSize
+    hb32(RDATA_RVA)                     # VirtualAddress
+    hb32(rdata_raw_size)                # SizeOfRawData
+    hb32(rdata_raw)                     # PointerToRawData
+    hb32(0)
+    hb32(0)
+    hb16(0)
+    hb16(0)
+    hb32(1073741888)                    # 0x40000040
+
+    assert(HP == 472, "section table end mismatch")     # 0x1D8
+    hb_pad_to(HDR_SIZE)
+    assert(HP == 512, "header pad mismatch")
+}
+
+# ===========================================================================
+# FINAL FILE ASSEMBLY
+# ===========================================================================
+func append_list(b, lst) {
+    i = 0
+    while i < len(lst) {
+        push(b, lst[i])
+        i = i + 1
+    }
+}
+
+func append_zeros(b, count) {
+    z = 0
+    while z < count {
+        push(b, 0)
+        z = z + 1
+    }
+}
+
+# ===========================================================================
+# DRIVER
+# ===========================================================================
+if len(arguments) < 2 {
+    echo "usage: machinec <input.mch> <output.exe>"
+    assert(false, "machinec: missing input/output arguments")
+}
+
+DRV_IN = arguments[0]
+DRV_OUT = arguments[1]
+
+DRV_SRC = read_file(DRV_IN)
+lex(DRV_SRC)
+PA_TP = 0
+DRV_TREE = parse_program()
+
+# --- pre-scan top-level variables ---
+scan_vars_stmts(DRV_TREE.stmts)
+DRV_NV = len(VAR_LIST)
+DRV_VI = 0
+while DRV_VI < DRV_NV {
+    VAR_OFF = append(VAR_OFF, VAR_BASE + DRV_VI * 8)
+    DRV_VI = DRV_VI + 1
+}
+TEMP_BASE = VAR_BASE + DRV_NV * 8
+POOL_BASE = TEMP_BASE + TEMP_SLOTS * 8
+
+# --- user functions: metadata, labels, frame sizes, pool sizing ---
+build_functions(DRV_TREE.stmts)
+MAIN_POOL = pool_need_stmts(DRV_TREE.stmts)
+
+FRAME = align_up(POOL_BASE + MAIN_POOL * 8, 16)
+
+# Main codegen context (positive rbp displacements).
+CUR_VAR_NAMES = VAR_LIST
+CUR_VAR_OFF = VAR_OFF
+CUR_TEMP = []
+DRV_TI = 0
+while DRV_TI < TEMP_SLOTS {
+    CUR_TEMP = append(CUR_TEMP, TEMP_BASE + DRV_TI * 8)
+    DRV_TI = DRV_TI + 1
+}
+CUR_POOL = []
+DRV_PI = 0
+while DRV_PI < MAIN_POOL {
+    CUR_POOL = append(CUR_POOL, POOL_BASE + DRV_PI * 8)
+    DRV_PI = DRV_PI + 1
+}
+POOL_TOP = 0
+
+intern_str("\n")
+intern_str(" ")
+collect_stmts(DRV_TREE.stmts)
+
+# --- lay out .rdata (assigns all data RVAs) ---
+build_rdata()
+
+# --- labels for shared routines, then generate .text ---
+L_PBUF = new_label()
+L_PINT = new_label()
+gen_text(DRV_TREE.stmts)
+gen_functions()
+patch_code()
+
+# --- file / section geometry ---
+DRV_TEXT_RAW_SIZE = align_up(CLEN, FILE_ALIGN)
+DRV_RDATA_RAW = TEXT_RAW + DRV_TEXT_RAW_SIZE
+DRV_RDATA_RAW_SIZE = align_up(RDATA_LEN, FILE_ALIGN)
+DRV_SIZE_IMAGE = RDATA_RVA + align_up(RDATA_LEN, SECT_ALIGN)
+
+build_headers(DRV_TEXT_RAW_SIZE, DRV_RDATA_RAW_SIZE, DRV_RDATA_RAW, DRV_SIZE_IMAGE)
+
+# --- assemble: headers + .text + pad + .rdata + pad ---
+DRV_OUT_B = builder()
+append_list(DRV_OUT_B, items(HB))
+append_list(DRV_OUT_B, CODE_BYTES)
+append_zeros(DRV_OUT_B, DRV_TEXT_RAW_SIZE - CLEN)
+append_list(DRV_OUT_B, items(RD))
+append_zeros(DRV_OUT_B, DRV_RDATA_RAW_SIZE - RDATA_LEN)
+
+write_bytes(DRV_OUT, items(DRV_OUT_B))
+echo "machinec: " + DRV_IN + " -> " + DRV_OUT
+echo "machinec: code=" + str(CLEN) + " rdata=" + str(RDATA_LEN) + " file=" + str(len(items(DRV_OUT_B))) + " vars=" + str(DRV_NV) + " frame=" + str(FRAME)

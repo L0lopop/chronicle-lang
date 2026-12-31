@@ -774,6 +774,42 @@ fn b_write_file(_: &mut Interpreter, args: &[Value]) -> ChronResult<Value> {
         .map_err(|e| ChronError::new(format!("write_file({:?}) failed: {}", path, e)))
 }
 
+/// Write raw bytes (a list of whole numbers 0..=255) to a file.
+/// Used by the direct machine-code backend to emit PE/EXE files.
+fn b_write_bytes(_: &mut Interpreter, args: &[Value]) -> ChronResult<Value> {
+    exact("write_bytes", args, 2)?;
+    let path = str_arg("write_bytes", &args[0], 1)?.to_string();
+    let bytes = match &args[1] {
+        Value::List(xs) => {
+            let mut out = Vec::with_capacity(xs.len());
+            for (i, v) in xs.iter().enumerate() {
+                match v {
+                    Value::Num(n)
+                        if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= 255.0 =>
+                    {
+                        out.push(*n as u8)
+                    }
+                    _ => {
+                        return Err(ChronError::new(format!(
+                            "write_bytes() element {} must be a whole number 0..255",
+                            i
+                        )))
+                    }
+                }
+            }
+            out
+        }
+        _ => {
+            return Err(ChronError::new(
+                "write_bytes() argument 2 must be a list of bytes",
+            ))
+        }
+    };
+    std::fs::write(&path, bytes)
+        .map(|_| Value::Null)
+        .map_err(|e| ChronError::new(format!("write_bytes({:?}) failed: {}", path, e)))
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -829,4 +865,5 @@ pub fn install(global: &Rc<Env>) {
     reg("input", b_input);
     reg("read_file", b_read_file);
     reg("write_file", b_write_file);
+    reg("write_bytes", b_write_bytes);
 }

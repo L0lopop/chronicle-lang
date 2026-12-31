@@ -198,14 +198,26 @@ hello.rs = hello_s1.rs =
 07870CB975637618149DEB276F2A7D9D5C8E45A3DCDA74CD9D6FC5F4C6BD526F
 ```
 
+### Direct machine-code backend (no external compiler)
+
+Alongside the full-language Rust-emitting compiler, Chronicle ships an experimental **direct x86-64 / PE32+ backend written in Chronicle itself**: `compiler/machine/machinec.chron`. It emits a complete standalone Windows `.exe` — DOS/PE headers, x86-64 `.text`, `.rdata` strings and the `kernel32` import table — byte-by-byte through the `write_bytes` host builtin. **No rustc, assembler or linker is invoked to produce the output.**
+
+```powershell
+.\target\debug\chronicle.exe compiler\machine\machinec.chron compiler\machine\samples\hello.mch build\machine\hello.exe
+.\build\machine\hello.exe     # Hello machine
+```
+
+Verified end-to-end: string and integer echo, signed arithmetic (including `idiv`), integer variables, `if/else`, `while`, top-level functions and recursive `fib`. Current subset: signed 64-bit integers only (no floats), no lists/maps or string-valued variables; see `compiler/machine/samples/`. For the complete language use `chroniclec` (the Rust-emitting backend). `write_bytes(path, [0..255, ...])` is the host primitive that enables binary emission.
+
 ### Project layout
 
 ```
 chronicle-lang/
 ├─ src/                     # Rust host: lexer, parser, AST, interpreter, builtins
 ├─ compiler/
-│  ├─ chroniclec.chron      # self-hosted native compiler (in Chronicle)
-│  ├─ runtime/chronicle_rt.rs  # std-only runtime for generated code
+│  ├─ chroniclec.chron      # full-language compiler -> Rust -> native exe
+│  ├─ runtime/chronicle_rt.rs  # std-only runtime for Rust-emitted code
+│  ├─ machine/machinec.chron   # direct x86-64 PE32+ backend (no rustc)
 │  └─ selftest/
 ├─ selfhost/chronicle.chron # self-hosted tree-walking interpreter
 ├─ examples/                # 13 numbered programs + hello_world
@@ -339,6 +351,17 @@ powershell -ExecutionPolicy Bypass -File compiler\build_native.ps1 hello
 
 Компилятор компилирует сам себя; стадии `cstage1.rs` и `cstage2.rs`
 **байт-в-байт идентичны** (SHA-256 приведён в английской секции).
+
+### Машинный бэкенд без внешнего компилятора
+
+Помимо полноязыкового компилятора в Rust, в Chronicle есть экспериментальный **прямой x86-64/PE32+ бэкенд, написанный на самом Chronicle**: `compiler/machine/machinec.chron`. Он сам формирует полный `.exe` (DOS/PE-заголовки, машинный код x86-64, строки `.rdata` и таблицу импорта `kernel32`: `GetStdHandle`, `WriteFile`, `ExitProcess`) и записывает его через встроенную функцию `write_bytes`. **rustc, ассемблер и линкер для получения результата не вызываются.**
+
+```powershell
+.\target\debug\chronicle.exe compiler\machine\machinec.chron compiler\machine\samples\hello.mch build\machine\hello.exe
+.\build\machine\hello.exe
+```
+
+Проверены строковый и числовой вывод, знаковая арифметика (включая `idiv`), целочисленные переменные, `if/else`, `while`, функции верхнего уровня и рекурсивный `fib`. Подмножество: только целые 64-битные числа (без float, списков, карт и строковых переменных); полный язык по-прежнему компилирует `chroniclec` в Rust.
 
 ### Структура и VS Code
 
